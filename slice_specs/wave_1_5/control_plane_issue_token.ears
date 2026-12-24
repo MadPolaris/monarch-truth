@@ -27,3 +27,4 @@ rules:
                     SHALL emit TokenIssuedAudit
                     post:
                       cp.currentGen' = cp.currentGen
+# git-version-control acceptance probe
