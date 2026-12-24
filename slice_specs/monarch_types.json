@@ -1886,8 +1886,7 @@
             "Halted",
             "Rebuilding"
           ],
-          "persistence": "transient",
-          "resetValue": "Running"
+          "persistence": "durable"
         },
         "haltReason": {
           "kind": "string",
@@ -1897,8 +1896,7 @@
             "SequenceGap",
             "InvariantViolation"
           ],
-          "persistence": "transient",
-          "resetValue": "None"
+          "persistence": "durable"
         },
         "activeBlueGreenSlot": {
           "kind": "string",
@@ -1906,8 +1904,7 @@
             "Blue",
             "Green"
           ],
-          "persistence": "transient",
-          "resetValue": "Blue"
+          "persistence": "durable"
         },
         "rebuildShadowReady": {
           "kind": "bool",
@@ -1917,181 +1914,212 @@
         "journalCursorCaughtUp": {
           "kind": "bool",
           "persistence": "transient",
-          "resetValue": true
+          "resetValue": false
         },
         "lastGlobalSeq": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "lastAggregateSeq": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "violationCount": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
+        },
+        "woTotalRegisteredItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
+        },
+        "woUnscannedItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
+        },
+        "woScannedItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
+        },
+        "woBusinessRejectedItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
         },
         "woDispatchedItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woCompletedItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woFailedItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woUncertainItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woInFlightItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woPendingBreakpointItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
+        },
+        "woTotalRegisteredAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
+        },
+        "woUnscannedAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
+        },
+        "woScannedAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
+        },
+        "woBusinessRejectedAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
         },
         "woDispatchedAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woCompletedAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woFailedAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woUncertainAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woInFlightAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "woPendingBreakpointAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
+        },
+        "woActiveWipBytes": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
         },
         "conwipMaxInFlightItems": {
           "kind": "int",
           "min": 1,
-          "persistence": "transient",
-          "resetValue": 1
+          "persistence": "durable"
+        },
+        "conwipMaxInFlightBytes": {
+          "kind": "int",
+          "min": 1,
+          "persistence": "durable"
         },
         "areaAllocatedItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "areaQueuedItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "areaInFlightItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "areaMaxItems": {
           "kind": "int",
           "min": 1,
-          "persistence": "transient",
-          "resetValue": 1
+          "persistence": "durable"
+        },
+        "areaUsedBytes": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "durable"
+        },
+        "areaMaxBytes": {
+          "kind": "int",
+          "min": 1,
+          "persistence": "durable"
         },
         "lotTotalItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "lotLiveBranchItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "lotTerminalBranchItems": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "lotTotalAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "lotLiveBranchAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "lotTerminalBranchAmountMinor": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "sideBranchCount": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "groupingLoadCount": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         },
         "timelineEntryCount": {
           "kind": "int",
           "min": 0,
-          "persistence": "transient",
-          "resetValue": 0
+          "persistence": "durable"
         }
       },
       "liveness": {
@@ -2107,7 +2135,7 @@
       },
       "companionDimensions": [
         {
-          "name": "readside-projection-2d-conservation",
+          "name": "readside-projection-3d-conservation",
           "commands": [
             "IngestEnvelope",
             "FoldReadTables",
@@ -2115,6 +2143,10 @@
           ],
           "dimensions": {
             "items": [
+              "woTotalRegisteredItems",
+              "woUnscannedItems",
+              "woScannedItems",
+              "woBusinessRejectedItems",
               "woDispatchedItems",
               "woCompletedItems",
               "woFailedItems",
@@ -2127,6 +2159,10 @@
               "deltaItems"
             ],
             "amountMinor": [
+              "woTotalRegisteredAmountMinor",
+              "woUnscannedAmountMinor",
+              "woScannedAmountMinor",
+              "woBusinessRejectedAmountMinor",
               "woDispatchedAmountMinor",
               "woCompletedAmountMinor",
               "woFailedAmountMinor",
@@ -2137,6 +2173,13 @@
               "lotLiveBranchAmountMinor",
               "lotTerminalBranchAmountMinor",
               "deltaAmountMinor"
+            ],
+            "bytes": [
+              "woActiveWipBytes",
+              "conwipMaxInFlightBytes",
+              "areaUsedBytes",
+              "areaMaxBytes",
+              "deltaBytes"
             ]
           }
         }
@@ -2180,6 +2223,9 @@
             "deltaAmountMinor": {
               "kind": "int"
             },
+            "deltaBytes": {
+              "kind": "int"
+            },
             "moreJournalPending": {
               "kind": "bool"
             }
@@ -2215,6 +2261,9 @@
               "kind": "int"
             },
             "deltaAmountMinor": {
+              "kind": "int"
+            },
+            "deltaBytes": {
               "kind": "int"
             },
             "zeroItemProcessBatch": {
@@ -2463,6 +2512,9 @@
                 "POST"
               ]
             },
+            "requestBodyBytes": {
+              "kind": "int"
+            },
             "tokenValid": {
               "kind": "bool"
             },
@@ -2490,6 +2542,9 @@
                 "GET",
                 "POST"
               ]
+            },
+            "requestBodyBytes": {
+              "kind": "int"
             },
             "tokenValid": {
               "kind": "bool"

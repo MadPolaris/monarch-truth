@@ -1,5 +1,5 @@
 # @req: REQ-1.2, REQ-3.4, REQ-3.6, REQ-3.8, REQ-3.9, REQ-3.10, REQ-4.3, REQ-5.4, REQ-6.2, REQ-6.3
-# ReadSideProjection.IngestEnvelope — ProjectionEnvelope continuity, idempotency, fail-closed halt on UNKNOWN_EVENT_TYPE / SEQUENCE_GAP, and conservation vs non-conservation side-branch & cross-WO GroupingLoad routing.
+# ReadSideProjection.IngestEnvelope — ProjectionEnvelope continuity, positive seq bounds, idempotency, fail-closed halt on UNKNOWN_EVENT_TYPE / SEQUENCE_GAP, 3D conservation (items/amountMinor/bytes), and non-conservation side-branch & cross-WO GroupingLoad routing.
 slice ReadSideProjection.IngestEnvelope
 
 where:
@@ -10,6 +10,8 @@ where:
   tsValid        = occurredAtMillis > 0                                               as "envelope occurredAtMillis is strictly positive UTC epoch ms"
   schemaOk       = schemaSupported                                                    as "envelope schemaVersion is supported"
   eventKnown     = eventTypeKnown                                                     as "envelope eventType is registered in P0 §2"
+  globalSeqPos   = envelopeGlobalSeq > 0                                              as "envelope globalSeq is strictly positive (>= 1)"
+  aggSeqPos      = envelopeAggregateSeq > 0                                           as "envelope aggregateSeq is strictly positive (>= 1)"
   isDuplicate    = envelopeGlobalSeq <= proj.lastGlobalSeq and envelopeAggregateSeq <= proj.lastAggregateSeq as "already folded envelope (idempotent replay)"
   dupSeqMismatch = envelopeGlobalSeq <= proj.lastGlobalSeq and envelopeAggregateSeq > proj.lastAggregateSeq  as "globalSeq regression with forward aggregateSeq"
   globalGap      = envelopeGlobalSeq > proj.lastGlobalSeq + 1                         as "globalSeq skipped ahead beyond +1"
@@ -20,10 +22,12 @@ where:
   flagOk         = storedFlagMatches                                                  as "stored vs envelope conservation/decision flag matches"
   itemsNonNeg    = deltaItems >= 0                                                    as "deltaItems is non-negative"
   amountNonNeg   = deltaAmountMinor >= 0                                              as "deltaAmountMinor is non-negative"
+  bytesNonNeg    = deltaBytes >= 0                                                    as "deltaBytes is non-negative"
 
 axioms:
-  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
-  [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.areaMaxItems >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+  [AX-PROJ-PHASE]        ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
+  [AX-PROJ-BOUNDS]       ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.conwipMaxInFlightBytes >= 1 and proj.areaMaxItems >= 1 and proj.areaMaxBytes >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+  [AX-PROJ-CONSERVATION] ALWAYS (proj.woTotalRegisteredItems == proj.woUnscannedItems + proj.woScannedItems and proj.woScannedItems == proj.woDispatchedItems + proj.woBusinessRejectedItems and proj.woDispatchedItems == proj.woCompletedItems + proj.woFailedItems + proj.woUncertainItems + proj.woInFlightItems + proj.woPendingBreakpointItems and proj.woTotalRegisteredAmountMinor == proj.woUnscannedAmountMinor + proj.woScannedAmountMinor and proj.woScannedAmountMinor == proj.woDispatchedAmountMinor + proj.woBusinessRejectedAmountMinor and proj.woDispatchedAmountMinor == proj.woCompletedAmountMinor + proj.woFailedAmountMinor + proj.woUncertainAmountMinor + proj.woInFlightAmountMinor + proj.woPendingBreakpointAmountMinor and proj.lotLiveBranchItems + proj.lotTerminalBranchItems == proj.lotTotalItems and proj.lotLiveBranchAmountMinor + proj.lotTerminalBranchAmountMinor == proj.lotTotalAmountMinor and proj.areaAllocatedItems == proj.areaQueuedItems + proj.areaInFlightItems)
 
 rules:
   [PROJ_ING_HALTED]              IF isHalted
@@ -62,7 +66,15 @@ rules:
                                    proj.rebuildShadowReady' = false
                                    proj.journalCursorCaughtUp' = false
 
-  [PROJ_ING_IDEMPOTENT_DUP]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and isDuplicate
+  [PROJ_ING_BAD_GLOBAL_SEQ]      IF isRunning and idValid and tsValid and schemaOk and eventKnown and not globalSeqPos
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_INVALID_GLOBAL_SEQ
+
+  [PROJ_ING_BAD_AGG_SEQ]         IF isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and not aggSeqPos
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_INVALID_AGGREGATE_SEQ
+
+  [PROJ_ING_IDEMPOTENT_DUP]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and isDuplicate
                                  WHEN IngestEnvelope
                                  SHALL succeed-empty
                                  post:
@@ -72,7 +84,7 @@ rules:
                                    proj.lastAggregateSeq' = proj.lastAggregateSeq
                                    proj.timelineEntryCount' = proj.timelineEntryCount
 
-  [PROJ_ING_DUP_AGG_MISMATCH]    WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and dupSeqMismatch
+  [PROJ_ING_DUP_AGG_MISMATCH]    WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and dupSeqMismatch
                                  WHEN IngestEnvelope
                                  SHALL transition projectionPhase -> Halted
                                  post:
@@ -82,7 +94,7 @@ rules:
                                    proj.rebuildShadowReady' = false
                                    proj.journalCursorCaughtUp' = false
 
-  [PROJ_ING_GLOBAL_SEQ_GAP]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalGap
+  [PROJ_ING_GLOBAL_SEQ_GAP]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and globalGap
                                  WHEN IngestEnvelope
                                  SHALL transition projectionPhase -> Halted
                                  post:
@@ -92,7 +104,7 @@ rules:
                                    proj.rebuildShadowReady' = false
                                    proj.journalCursorCaughtUp' = false
 
-  [PROJ_ING_AGG_SEQ_GAP]         WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and aggSeqGap
+  [PROJ_ING_AGG_SEQ_GAP]         WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and aggSeqGap
                                  WHEN IngestEnvelope
                                  SHALL transition projectionPhase -> Halted
                                  post:
@@ -102,23 +114,27 @@ rules:
                                    proj.rebuildShadowReady' = false
                                    proj.journalCursorCaughtUp' = false
 
-  [PROJ_ING_TARGET_MISSING]      IF isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and not entryOk
+  [PROJ_ING_TARGET_MISSING]      IF isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and not entryOk
                                  WHEN IngestEnvelope
                                  THEN SHALL reject request with PROJECTION_TARGET_ENTRY_NOT_FOUND
 
-  [PROJ_ING_FLAG_CONFLICT]       IF isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and not flagOk
+  [PROJ_ING_FLAG_CONFLICT]       IF isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and not flagOk
                                  WHEN IngestEnvelope
                                  THEN SHALL reject request with PROJECTION_STORED_FLAG_CONFLICT
 
-  [PROJ_ING_NEG_ITEMS]           IF isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and not itemsNonNeg
+  [PROJ_ING_NEG_ITEMS]           IF isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and not itemsNonNeg
                                  WHEN IngestEnvelope
                                  THEN SHALL reject request with PROJECTION_NEGATIVE_ITEMS
 
-  [PROJ_ING_NEG_AMOUNT]          IF isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and not amountNonNeg
+  [PROJ_ING_NEG_AMOUNT]          IF isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and not amountNonNeg
                                  WHEN IngestEnvelope
                                  THEN SHALL reject request with PROJECTION_NEGATIVE_AMOUNT
 
-  [PROJ_ING_FOLD_GROUPING_LAG]   WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and isGroupingLoad and moreJournalPending
+  [PROJ_ING_NEG_BYTES]           IF isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not bytesNonNeg
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_NEGATIVE_BYTES
+
+  [PROJ_ING_FOLD_GROUPING_LAG]   WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isGroupingLoad and moreJournalPending
                                  WHEN IngestEnvelope
                                  SHALL succeed-empty
                                  post:
@@ -130,11 +146,12 @@ rules:
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
                                    proj.woDispatchedItems' = proj.woDispatchedItems
                                    proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
+                                   proj.woActiveWipBytes' = proj.woActiveWipBytes
                                    proj.lotTotalItems' = proj.lotTotalItems
                                    proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor
                                    proj.journalCursorCaughtUp' = false
 
-  [PROJ_ING_FOLD_GROUPING_SYNC]  WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and isGroupingLoad and not moreJournalPending
+  [PROJ_ING_FOLD_GROUPING_SYNC]  WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isGroupingLoad and not moreJournalPending
                                  WHEN IngestEnvelope
                                  SHALL transition projectionPhase -> Running
                                  post:
@@ -146,11 +163,12 @@ rules:
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
                                    proj.woDispatchedItems' = proj.woDispatchedItems
                                    proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
+                                   proj.woActiveWipBytes' = proj.woActiveWipBytes
                                    proj.lotTotalItems' = proj.lotTotalItems
                                    proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor
                                    proj.journalCursorCaughtUp' = true
 
-  [PROJ_ING_FOLD_SIDE_LAG]       WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not isGroupingLoad and not countsTowardConservation and moreJournalPending
+  [PROJ_ING_FOLD_SIDE_LAG]       WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and not isGroupingLoad and not countsTowardConservation and moreJournalPending
                                  WHEN IngestEnvelope
                                  SHALL succeed-empty
                                  post:
@@ -164,11 +182,12 @@ rules:
                                    proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
                                    proj.woInFlightItems' = proj.woInFlightItems
                                    proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor
+                                   proj.woActiveWipBytes' = proj.woActiveWipBytes
                                    proj.lotLiveBranchItems' = proj.lotLiveBranchItems
                                    proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor
                                    proj.journalCursorCaughtUp' = false
 
-  [PROJ_ING_FOLD_SIDE_SYNC]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not isGroupingLoad and not countsTowardConservation and not moreJournalPending
+  [PROJ_ING_FOLD_SIDE_SYNC]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and not isGroupingLoad and not countsTowardConservation and not moreJournalPending
                                  WHEN IngestEnvelope
                                  SHALL transition projectionPhase -> Running
                                  post:
@@ -182,11 +201,12 @@ rules:
                                    proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
                                    proj.woInFlightItems' = proj.woInFlightItems
                                    proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor
+                                   proj.woActiveWipBytes' = proj.woActiveWipBytes
                                    proj.lotLiveBranchItems' = proj.lotLiveBranchItems
                                    proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor
                                    proj.journalCursorCaughtUp' = true
 
-  [PROJ_ING_FOLD_PRIMARY_LAG]    WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not isGroupingLoad and countsTowardConservation and moreJournalPending
+  [PROJ_ING_FOLD_PRIMARY_LAG]    WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and not isGroupingLoad and countsTowardConservation and moreJournalPending
                                  WHEN IngestEnvelope
                                  SHALL succeed-empty
                                  post:
@@ -195,17 +215,22 @@ rules:
                                    proj.lastGlobalSeq' = envelopeGlobalSeq
                                    proj.lastAggregateSeq' = envelopeAggregateSeq
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
+                                   proj.woTotalRegisteredItems' = proj.woTotalRegisteredItems + deltaItems
+                                   proj.woScannedItems' = proj.woScannedItems + deltaItems
                                    proj.woDispatchedItems' = proj.woDispatchedItems + deltaItems
                                    proj.woInFlightItems' = proj.woInFlightItems + deltaItems
+                                   proj.woTotalRegisteredAmountMinor' = proj.woTotalRegisteredAmountMinor + deltaAmountMinor
+                                   proj.woScannedAmountMinor' = proj.woScannedAmountMinor + deltaAmountMinor
                                    proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor + deltaAmountMinor
                                    proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor + deltaAmountMinor
+                                   proj.woActiveWipBytes' = proj.woActiveWipBytes + deltaBytes
                                    proj.lotTotalItems' = proj.lotTotalItems + deltaItems
                                    proj.lotLiveBranchItems' = proj.lotLiveBranchItems + deltaItems
                                    proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor + deltaAmountMinor
                                    proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor + deltaAmountMinor
                                    proj.journalCursorCaughtUp' = false
 
-  [PROJ_ING_FOLD_PRIMARY_SYNC]   WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not isGroupingLoad and countsTowardConservation and not moreJournalPending
+  [PROJ_ING_FOLD_PRIMARY_SYNC]   WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalSeqPos and aggSeqPos and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and not isGroupingLoad and countsTowardConservation and not moreJournalPending
                                  WHEN IngestEnvelope
                                  SHALL transition projectionPhase -> Running
                                  post:
@@ -214,10 +239,15 @@ rules:
                                    proj.lastGlobalSeq' = envelopeGlobalSeq
                                    proj.lastAggregateSeq' = envelopeAggregateSeq
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
+                                   proj.woTotalRegisteredItems' = proj.woTotalRegisteredItems + deltaItems
+                                   proj.woScannedItems' = proj.woScannedItems + deltaItems
                                    proj.woDispatchedItems' = proj.woDispatchedItems + deltaItems
                                    proj.woInFlightItems' = proj.woInFlightItems + deltaItems
+                                   proj.woTotalRegisteredAmountMinor' = proj.woTotalRegisteredAmountMinor + deltaAmountMinor
+                                   proj.woScannedAmountMinor' = proj.woScannedAmountMinor + deltaAmountMinor
                                    proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor + deltaAmountMinor
                                    proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor + deltaAmountMinor
+                                   proj.woActiveWipBytes' = proj.woActiveWipBytes + deltaBytes
                                    proj.lotTotalItems' = proj.lotTotalItems + deltaItems
                                    proj.lotLiveBranchItems' = proj.lotLiveBranchItems + deltaItems
                                    proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor + deltaAmountMinor

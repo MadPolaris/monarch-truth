@@ -1,5 +1,5 @@
 # @req: REQ-1.2, REQ-3.4, REQ-3.6, REQ-3.8, REQ-3.9, REQ-3.10, REQ-4.3, REQ-6.2, REQ-6.3
-# ReadSideProjection.FoldReadTables — Pure fold into 4 read tables (WorkOrderView/LotView/ControlPlaneView/EquipmentAreaView) + SplitMergeEdge/BranchView + TimelineView, enforcing Must-Fix 4 (BATCH QTY > 0) and I-4 (cross-WO GroupingLoad never mutates lotId).
+# ReadSideProjection.FoldReadTables — Pure fold into 4 read tables (WorkOrderView/LotView/ControlPlaneView/EquipmentAreaView) + SplitMergeEdge/BranchView + TimelineView, enforcing 3D conservation (items/amountMinor/bytes), Must-Fix 4 (BATCH QTY > 0 on Lot & Area), and I-4 (cross-WO GroupingLoad never mutates lotId).
 slice ReadSideProjection.FoldReadTables
 
 where:
@@ -11,6 +11,7 @@ where:
   flagOk         = storedFlagMatches                       as "stored vs event flag consistent"
   itemsNonNeg    = deltaItems >= 0                         as "deltaItems is non-negative"
   amountNonNeg   = deltaAmountMinor >= 0                   as "deltaAmountMinor is non-negative"
+  bytesNonNeg    = deltaBytes >= 0                         as "deltaBytes is non-negative"
   isWoTable      = tableKind == "WorkOrderView"            as "target is WorkOrderView"
   isLotTable     = tableKind == "LotView"                  as "target is LotView"
   isCpTable      = tableKind == "ControlPlaneView"         as "target is ControlPlaneView"
@@ -19,8 +20,9 @@ where:
   isGrouping     = tableKind == "GroupingLoad"             as "target is cross-WO GroupingLoad edge"
 
 axioms:
-  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
-  [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.areaMaxItems >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+  [AX-PROJ-PHASE]        ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
+  [AX-PROJ-BOUNDS]       ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.conwipMaxInFlightBytes >= 1 and proj.areaMaxItems >= 1 and proj.areaMaxBytes >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+  [AX-PROJ-CONSERVATION] ALWAYS (proj.woTotalRegisteredItems == proj.woUnscannedItems + proj.woScannedItems and proj.woScannedItems == proj.woDispatchedItems + proj.woBusinessRejectedItems and proj.woDispatchedItems == proj.woCompletedItems + proj.woFailedItems + proj.woUncertainItems + proj.woInFlightItems + proj.woPendingBreakpointItems and proj.woTotalRegisteredAmountMinor == proj.woUnscannedAmountMinor + proj.woScannedAmountMinor and proj.woScannedAmountMinor == proj.woDispatchedAmountMinor + proj.woBusinessRejectedAmountMinor and proj.woDispatchedAmountMinor == proj.woCompletedAmountMinor + proj.woFailedAmountMinor + proj.woUncertainAmountMinor + proj.woInFlightAmountMinor + proj.woPendingBreakpointAmountMinor and proj.lotLiveBranchItems + proj.lotTerminalBranchItems == proj.lotTotalItems and proj.lotLiveBranchAmountMinor + proj.lotTerminalBranchAmountMinor == proj.lotTotalAmountMinor and proj.areaAllocatedItems == proj.areaQueuedItems + proj.areaInFlightItems)
 
 rules:
   [PROJ_FOLD_HALTED]             IF isHalted
@@ -51,26 +53,39 @@ rules:
                                  WHEN FoldReadTables
                                  THEN SHALL reject request with PROJECTION_NEGATIVE_AMOUNT
 
-  [PROJ_FOLD_ZERO_ITEM_BATCH]    IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isLotTable and zeroItemProcessBatch
+  [PROJ_FOLD_NEG_BYTES]          IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and not bytesNonNeg
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_NEGATIVE_BYTES
+
+  [PROJ_FOLD_ZERO_ITEM_BATCH]    IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isLotTable and zeroItemProcessBatch
                                  WHEN FoldReadTables
                                  THEN SHALL reject request with PROJECTION_ZERO_ITEM_BATCH_FORBIDDEN
 
-  [PROJ_FOLD_GROUPING_MUT_LOT]   IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isGrouping and lotIdMutatedOnGrouping
+  [PROJ_FOLD_AREA_ZERO_ITEM_BATCH] IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isAreaTable and zeroItemProcessBatch
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_ZERO_ITEM_BATCH_FORBIDDEN
+
+  [PROJ_FOLD_GROUPING_MUT_LOT]   IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isGrouping and lotIdMutatedOnGrouping
                                  WHEN FoldReadTables
                                  THEN SHALL reject request with PROJECTION_GROUPING_LOT_ID_MUTATION
 
-  [PROJ_FOLD_WORK_ORDER_VIEW]    WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isWoTable
+  [PROJ_FOLD_WORK_ORDER_VIEW]    WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isWoTable
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:
                                    proj.projectionPhase' = "Running"
+                                   proj.woTotalRegisteredItems' = proj.woTotalRegisteredItems + deltaItems
+                                   proj.woScannedItems' = proj.woScannedItems + deltaItems
                                    proj.woDispatchedItems' = proj.woDispatchedItems + deltaItems
                                    proj.woInFlightItems' = proj.woInFlightItems + deltaItems
+                                   proj.woTotalRegisteredAmountMinor' = proj.woTotalRegisteredAmountMinor + deltaAmountMinor
+                                   proj.woScannedAmountMinor' = proj.woScannedAmountMinor + deltaAmountMinor
                                    proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor + deltaAmountMinor
                                    proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor + deltaAmountMinor
+                                   proj.woActiveWipBytes' = proj.woActiveWipBytes + deltaBytes
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
 
-  [PROJ_FOLD_LOT_VIEW]           WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isLotTable and not zeroItemProcessBatch
+  [PROJ_FOLD_LOT_VIEW]           WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isLotTable and not zeroItemProcessBatch
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:
@@ -81,23 +96,24 @@ rules:
                                    proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor + deltaAmountMinor
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
 
-  [PROJ_FOLD_CONTROL_PLANE_VIEW] WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isCpTable
+  [PROJ_FOLD_CONTROL_PLANE_VIEW] WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isCpTable
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:
                                    proj.projectionPhase' = "Running"
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
 
-  [PROJ_FOLD_EQUIPMENT_AREA]     WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isAreaTable
+  [PROJ_FOLD_EQUIPMENT_AREA]     WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isAreaTable and not zeroItemProcessBatch
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:
                                    proj.projectionPhase' = "Running"
                                    proj.areaAllocatedItems' = proj.areaAllocatedItems + deltaItems
                                    proj.areaQueuedItems' = proj.areaQueuedItems + deltaItems
+                                   proj.areaUsedBytes' = proj.areaUsedBytes + deltaBytes
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
 
-  [PROJ_FOLD_EDGE_CONSERVED]     WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isEdgeTable and countsTowardConservation
+  [PROJ_FOLD_EDGE_CONSERVED]     WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isEdgeTable and countsTowardConservation
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:
@@ -108,7 +124,7 @@ rules:
                                    proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor + deltaAmountMinor
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
 
-  [PROJ_FOLD_EDGE_SIDE_BRANCH]   WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isEdgeTable and not countsTowardConservation
+  [PROJ_FOLD_EDGE_SIDE_BRANCH]   WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isEdgeTable and not countsTowardConservation
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:
@@ -120,7 +136,7 @@ rules:
                                    proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
 
-  [PROJ_FOLD_GROUPING_LOAD]      WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isGrouping and not lotIdMutatedOnGrouping
+  [PROJ_FOLD_GROUPING_LOAD]      WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isGrouping and not lotIdMutatedOnGrouping
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:

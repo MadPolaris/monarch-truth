@@ -1,15 +1,18 @@
 # @req: REQ-1.2, REQ-5.1, REQ-5.4
-# ReadSideApi.QueryEquipmentProgress — GET /monitor/equipment/{id}/progress low-frequency heartbeat aggregation & honest P2 FDC high-frequency placeholder.
+# ReadSideApi.QueryEquipmentProgress — GET /monitor/equipment/{id}/progress low-frequency heartbeat aggregation, R-19 maxBodyBytes 413, & honest P2 FDC high-frequency placeholder.
 slice ReadSideApi.QueryEquipmentProgress
 
 where:
-  isStopped      = api.serverState == "Stopped"          as "server stopped"
-  isRunning      = api.serverState == "Running"          as "server running"
-  isGet          = httpMethod == "GET"                   as "HTTP GET method"
-  isReadToken    = tokenRole == "MonitorReadOnly"        as "MonitorReadOnly token"
+  isStopped      = api.serverState == "Stopped"                                    as "server stopped"
+  isRunning      = api.serverState == "Running"                                    as "server running"
+  isGet          = httpMethod == "GET"                                             as "HTTP GET method"
+  bodyNeg        = requestBodyBytes < 0                                            as "negative request body size"
+  bodyTooLarge   = requestBodyBytes > api.maxBodyBytes                             as "request body exceeds parameterized maxBodyBytes (R-19)"
+  bodyOk         = requestBodyBytes >= 0 and requestBodyBytes <= api.maxBodyBytes  as "request body within limit"
+  isReadToken    = tokenRole == "MonitorReadOnly"                                  as "MonitorReadOnly token"
 
 axioms:
-  [AX-API-STATE]  ALWAYS ((api.serverState == "Stopped" and api.sseClientState == "Disconnected" and api.activeSseClients == 0) or api.serverState == "Running")
+  [AX-API-STATE]  ALWAYS ((api.serverState == "Stopped" and api.sseClientState == "Disconnected" and api.activeSseClients == 0) or (api.serverState == "Running" and (api.sseClientState == "Disconnected" or api.activeSseClients >= 1)))
   [AX-API-BOUNDS] ALWAYS (api.lastServedSeq >= 0 and api.retentionFloorSeq >= 0 and api.retentionFloorSeq <= api.lastServedSeq and api.activeSseClients >= 0 and api.maxSseClients >= 1 and api.activeSseClients <= api.maxSseClients and api.maxBodyBytes >= 1 and api.maxWorkers >= 1)
 
 rules:
@@ -21,27 +24,35 @@ rules:
                                  WHEN QueryEquipmentProgress
                                  THEN SHALL reject request with HTTP_METHOD_NOT_ALLOWED_405
 
-  [API_FDC_UNAUTHORIZED]         IF isRunning and isGet and not tokenValid
+  [API_FDC_NEG_BODY]             IF isRunning and isGet and bodyNeg
+                                 WHEN QueryEquipmentProgress
+                                 THEN SHALL reject request with HTTP_BAD_REQUEST_400
+
+  [API_FDC_PAYLOAD_TOO_LARGE]    IF isRunning and isGet and bodyTooLarge
+                                 WHEN QueryEquipmentProgress
+                                 THEN SHALL reject request with HTTP_PAYLOAD_TOO_LARGE_413
+
+  [API_FDC_UNAUTHORIZED]         IF isRunning and isGet and bodyOk and not tokenValid
                                  WHEN QueryEquipmentProgress
                                  THEN SHALL reject request with HTTP_UNAUTHORIZED_401
 
-  [API_FDC_TOKEN_ISOLATION]      IF isRunning and isGet and tokenValid and not isReadToken
+  [API_FDC_TOKEN_ISOLATION]      IF isRunning and isGet and bodyOk and tokenValid and not isReadToken
                                  WHEN QueryEquipmentProgress
                                  THEN SHALL reject request with HTTP_FORBIDDEN_TOKEN_ISOLATION_403
 
-  [API_FDC_ID_MISMATCH]          IF isRunning and isGet and tokenValid and isReadToken and not equipmentIdMatches
+  [API_FDC_ID_MISMATCH]          IF isRunning and isGet and bodyOk and tokenValid and isReadToken and not equipmentIdMatches
                                  WHEN QueryEquipmentProgress
                                  THEN SHALL reject request with HTTP_IDENTITY_MISMATCH_400
 
-  [API_FDC_NOT_FOUND]            IF isRunning and isGet and tokenValid and isReadToken and equipmentIdMatches and not targetEntryExists
+  [API_FDC_NOT_FOUND]            IF isRunning and isGet and bodyOk and tokenValid and isReadToken and equipmentIdMatches and not targetEntryExists
                                  WHEN QueryEquipmentProgress
                                  THEN SHALL reject request with HTTP_EQUIPMENT_NOT_FOUND_404
 
-  [API_FDC_HIGH_FREQ_P2]         IF isRunning and isGet and tokenValid and isReadToken and equipmentIdMatches and targetEntryExists and fdcHighFreqRequested
+  [API_FDC_HIGH_FREQ_P2]         IF isRunning and isGet and bodyOk and tokenValid and isReadToken and equipmentIdMatches and targetEntryExists and fdcHighFreqRequested
                                  WHEN QueryEquipmentProgress
                                  THEN SHALL reject request with FDC_HIGH_FREQ_DEFERRED_P2_501
 
-  [API_FDC_HEARTBEAT_OK]         WHILE isRunning and isGet and tokenValid and isReadToken and equipmentIdMatches and targetEntryExists and not fdcHighFreqRequested
+  [API_FDC_HEARTBEAT_OK]         WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and equipmentIdMatches and targetEntryExists and not fdcHighFreqRequested
                                  WHEN QueryEquipmentProgress
                                  SHALL succeed-empty
                                  post:

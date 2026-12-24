@@ -1,183 +1,249 @@
 # @req: REQ-1.2, REQ-3.1, REQ-3.2, REQ-3.3, REQ-3.4, REQ-3.6, REQ-3.8, REQ-3.9, REQ-3.10, REQ-4.3, REQ-5.4, REQ-6.2, REQ-6.3
-# ReadSideProjection.ValidateInvariants — Independent I-1..I-10 invariant verifier; any single breach writes InvariantViolationView and halts projection fail-closed at the offending seq.
+# ReadSideProjection.ValidateInvariants — Independent I-1..I-10 invariant verifier (full 3-part I-1 in items+amountMinor, I-2 & I-3 in items+bytes); any single breach writes InvariantViolationView and halts projection fail-closed at the offending seq.
 slice ReadSideProjection.ValidateInvariants
 
 where:
-  isRunning      = proj.projectionPhase == "Running"                                                                                                                 as "projection running"
-  isHalted       = proj.projectionPhase == "Halted"                                                                                                                  as "projection already halted"
-  isRebuilding   = proj.projectionPhase == "Rebuilding"                                                                                                              as "blue-green rebuild in progress"
-  i1ItemsOk      = proj.woDispatchedItems == proj.woCompletedItems + proj.woFailedItems + proj.woUncertainItems + proj.woInFlightItems + proj.woPendingBreakpointItems as "I-1 work order items conservation holds (d == 0)"
-  i1AmountOk     = proj.woDispatchedAmountMinor == proj.woCompletedAmountMinor + proj.woFailedAmountMinor + proj.woUncertainAmountMinor + proj.woInFlightAmountMinor + proj.woPendingBreakpointAmountMinor as "I-1 work order amountMinor conservation holds (d == 0)"
-  i2ConwipOk     = proj.woInFlightItems + proj.woUncertainItems + proj.woPendingBreakpointItems <= proj.conwipMaxInFlightItems                                       as "I-2 CONWIP activeWip including pendingBreakpoint within cap"
-  i3EqOk         = proj.areaAllocatedItems == proj.areaQueuedItems + proj.areaInFlightItems                                                                          as "I-3 area allocated equals queued plus inFlight"
-  i3CapOk        = proj.areaAllocatedItems <= proj.areaMaxItems                                                                                                      as "I-3 area allocated within maxItems"
-  i3ReleaseOk    = not feedbackAckReleasedCapacity                                                                                                                   as "I-3 FeedbackAck never released area capacity"
-  i4Ok           = not pbSumOrLotIdBroken                                                                                                                            as "I-4 PB row sum equals queued and GroupingLoad never mutated lotId"
-  i5Ok           = not authGenIsolationBroken                                                                                                                        as "I-5 authGen monotonic and TOK never mutated authGen"
-  i6Ok           = not multiHoldOrthogonalityBroken                                                                                                                  as "I-6 Multi-Hold orthogonality and breakpoint-only release hold"
-  i7Ok           = not decisionPointDefaultSucceeded                                                                                                                 as "I-7 synchronous decision point never default-succeeded on timeout"
-  i8Ok           = not threeTimestampOrIdleBroken                                                                                                                    as "I-8 three-timestamp order, Idle&&Available precondition, and taskRunEpoch invalidation hold"
-  i9Ok           = not activationOrTombstoneBroken                                                                                                                   as "I-9 activation idempotency and terminal/tombstone non-revival hold"
-  i10ItemsOk     = proj.lotLiveBranchItems + proj.lotTerminalBranchItems == proj.lotTotalItems                                                                       as "I-10 split-merge items conservation holds"
-  i10AmountOk    = proj.lotLiveBranchAmountMinor + proj.lotTerminalBranchAmountMinor == proj.lotTotalAmountMinor                                                     as "I-10 split-merge amountMinor conservation holds"
+  isRunning       = proj.projectionPhase == "Running"                                                                                                                 as "projection running"
+  isHalted        = proj.projectionPhase == "Halted"                                                                                                                  as "projection already halted"
+  isRebuilding    = proj.projectionPhase == "Rebuilding"                                                                                                              as "blue-green rebuild in progress"
+  i1RegItemsOk    = proj.woTotalRegisteredItems == proj.woUnscannedItems + proj.woScannedItems                                                                        as "I-1 work order items T == unscanned + S"
+  i1ScanItemsOk   = proj.woScannedItems == proj.woDispatchedItems + proj.woBusinessRejectedItems                                                                      as "I-1 work order items S == dispatched + businessRejected"
+  i1DispItemsOk   = proj.woDispatchedItems == proj.woCompletedItems + proj.woFailedItems + proj.woUncertainItems + proj.woInFlightItems + proj.woPendingBreakpointItems as "I-1 work order items dispatched == completed+failed+uncertain+inFlight+pendingBreakpoint"
+  i1RegAmountOk   = proj.woTotalRegisteredAmountMinor == proj.woUnscannedAmountMinor + proj.woScannedAmountMinor                                                      as "I-1 work order amountMinor T == unscanned + S"
+  i1ScanAmountOk  = proj.woScannedAmountMinor == proj.woDispatchedAmountMinor + proj.woBusinessRejectedAmountMinor                                                    as "I-1 work order amountMinor S == dispatched + businessRejected"
+  i1DispAmountOk  = proj.woDispatchedAmountMinor == proj.woCompletedAmountMinor + proj.woFailedAmountMinor + proj.woUncertainAmountMinor + proj.woInFlightAmountMinor + proj.woPendingBreakpointAmountMinor as "I-1 work order amountMinor dispatched conservation holds"
+  i2ConwipItemsOk = proj.woInFlightItems + proj.woUncertainItems + proj.woPendingBreakpointItems <= proj.conwipMaxInFlightItems                                       as "I-2 CONWIP activeWip items including pendingBreakpoint within cap"
+  i2ConwipBytesOk = proj.woActiveWipBytes <= proj.conwipMaxInFlightBytes                                                                                              as "I-2 CONWIP activeWip bytes within maxInFlightBytes"
+  i3EqOk          = proj.areaAllocatedItems == proj.areaQueuedItems + proj.areaInFlightItems                                                                          as "I-3 area allocated equals queued plus inFlight"
+  i3ItemsCapOk    = proj.areaAllocatedItems <= proj.areaMaxItems                                                                                                      as "I-3 area allocated items within maxItems"
+  i3BytesCapOk    = proj.areaUsedBytes <= proj.areaMaxBytes                                                                                                           as "I-3 area used bytes within maxBytes"
+  i3ReleaseOk     = not feedbackAckReleasedCapacity                                                                                                                   as "I-3 FeedbackAck never released area capacity"
+  i4Ok            = not pbSumOrLotIdBroken                                                                                                                            as "I-4 PB row sum equals queued and GroupingLoad never mutated lotId"
+  i5Ok            = not authGenIsolationBroken                                                                                                                        as "I-5 authGen monotonic and TOK never mutated authGen"
+  i6Ok            = not multiHoldOrthogonalityBroken                                                                                                                  as "I-6 Multi-Hold orthogonality and breakpoint-only release hold"
+  i7Ok            = not decisionPointDefaultSucceeded                                                                                                                 as "I-7 synchronous decision point never default-succeeded on timeout"
+  i8Ok            = not threeTimestampOrIdleBroken                                                                                                                    as "I-8 three-timestamp order, Idle&&Available precondition, and taskRunEpoch invalidation hold"
+  i9Ok            = not activationOrTombstoneBroken                                                                                                                   as "I-9 activation idempotency and terminal/tombstone non-revival hold"
+  i10ItemsOk      = proj.lotLiveBranchItems + proj.lotTerminalBranchItems == proj.lotTotalItems                                                                       as "I-10 split-merge items conservation holds"
+  i10AmountOk     = proj.lotLiveBranchAmountMinor + proj.lotTerminalBranchAmountMinor == proj.lotTotalAmountMinor                                                     as "I-10 split-merge amountMinor conservation holds"
 
 axioms:
   [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
-  [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.areaMaxItems >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+  [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.conwipMaxInFlightBytes >= 1 and proj.areaMaxItems >= 1 and proj.areaMaxBytes >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
 
 rules:
-  [PROJ_INV_ALREADY_HALTED]      IF isHalted
-                                 WHEN ValidateInvariants
-                                 THEN SHALL reject request with PROJECTION_ALREADY_HALTED
+  [PROJ_INV_ALREADY_HALTED]         IF isHalted
+                                    WHEN ValidateInvariants
+                                    THEN SHALL reject request with PROJECTION_ALREADY_HALTED
 
-  [PROJ_INV_REBUILDING]          IF isRebuilding
-                                 WHEN ValidateInvariants
-                                 THEN SHALL reject request with PROJECTION_REBUILDING
+  [PROJ_INV_REBUILDING]             IF isRebuilding
+                                    WHEN ValidateInvariants
+                                    THEN SHALL reject request with PROJECTION_REBUILDING
 
-  [PROJ_INV_BREACH_I1_ITEMS]     WHILE isRunning and not i1ItemsOk
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I1_REG_ITEMS]    WHILE isRunning and not i1RegItemsOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I1_AMOUNT]    WHILE isRunning and i1ItemsOk and not i1AmountOk
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I1_SCAN_ITEMS]   WHILE isRunning and i1RegItemsOk and not i1ScanItemsOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I2_CONWIP]    WHILE isRunning and i1ItemsOk and i1AmountOk and not i2ConwipOk
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I1_DISP_ITEMS]   WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and not i1DispItemsOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I3_AREA_EQ]   WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and not i3EqOk
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I1_REG_AMOUNT]   WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and not i1RegAmountOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I3_AREA_CAP]  WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and not i3CapOk
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I1_SCAN_AMOUNT]  WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and not i1ScanAmountOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I3_ACK_REL]   WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and not i3ReleaseOk
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I1_DISP_AMOUNT]  WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and not i1DispAmountOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I4_PB_LOTID]  WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and not i4Ok
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I2_CONWIP_ITEMS] WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and not i2ConwipItemsOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I5_AUTHGEN]   WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and i4Ok and not i5Ok
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I2_CONWIP_BYTES] WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and not i2ConwipBytesOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I6_MULTIHOLD] WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and i4Ok and i5Ok and not i6Ok
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I3_AREA_EQ]      WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and not i3EqOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I7_DECISION]  WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and not i7Ok
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I3_AREA_ITEMS]   WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and not i3ItemsCapOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I8_TIMESTAMPS] WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and not i8Ok
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I3_AREA_BYTES]   WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and not i3BytesCapOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I9_LIFECYCLE] WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and i8Ok and not i9Ok
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I3_ACK_REL]      WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and not i3ReleaseOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I10_ITEMS]    WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and i8Ok and i9Ok and not i10ItemsOk
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I4_PB_LOTID]     WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and not i4Ok
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_BREACH_I10_AMOUNT]   WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and i8Ok and i9Ok and i10ItemsOk and not i10AmountOk
-                                 WHEN ValidateInvariants
-                                 SHALL transition projectionPhase -> Halted
-                                 post:
-                                   proj.projectionPhase' = "Halted"
-                                   proj.haltReason' = "InvariantViolation"
-                                   proj.violationCount' = proj.violationCount + 1
-                                   proj.rebuildShadowReady' = false
-                                   proj.journalCursorCaughtUp' = false
+  [PROJ_INV_BREACH_I5_AUTHGEN]      WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and i4Ok and not i5Ok
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
 
-  [PROJ_INV_ALL_PASS]            WHILE isRunning and i1ItemsOk and i1AmountOk and i2ConwipOk and i3EqOk and i3CapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and i8Ok and i9Ok and i10ItemsOk and i10AmountOk
-                                 WHEN ValidateInvariants
-                                 SHALL succeed-empty
-                                 post:
-                                   proj.projectionPhase' = "Running"
-                                   proj.haltReason' = "None"
-                                   proj.violationCount' = proj.violationCount
+  [PROJ_INV_BREACH_I6_MULTIHOLD]    WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and i4Ok and i5Ok and not i6Ok
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
+
+  [PROJ_INV_BREACH_I7_DECISION]     WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and not i7Ok
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
+
+  [PROJ_INV_BREACH_I8_TIMESTAMPS]   WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and not i8Ok
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
+
+  [PROJ_INV_BREACH_I9_LIFECYCLE]    WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and i8Ok and not i9Ok
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
+
+  [PROJ_INV_BREACH_I10_ITEMS]       WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and i8Ok and i9Ok and not i10ItemsOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
+
+  [PROJ_INV_BREACH_I10_AMOUNT]      WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and i8Ok and i9Ok and i10ItemsOk and not i10AmountOk
+                                    WHEN ValidateInvariants
+                                    SHALL transition projectionPhase -> Halted
+                                    post:
+                                      proj.projectionPhase' = "Halted"
+                                      proj.haltReason' = "InvariantViolation"
+                                      proj.violationCount' = proj.violationCount + 1
+                                      proj.rebuildShadowReady' = false
+                                      proj.journalCursorCaughtUp' = false
+
+  [PROJ_INV_ALL_PASS]               WHILE isRunning and i1RegItemsOk and i1ScanItemsOk and i1DispItemsOk and i1RegAmountOk and i1ScanAmountOk and i1DispAmountOk and i2ConwipItemsOk and i2ConwipBytesOk and i3EqOk and i3ItemsCapOk and i3BytesCapOk and i3ReleaseOk and i4Ok and i5Ok and i6Ok and i7Ok and i8Ok and i9Ok and i10ItemsOk and i10AmountOk
+                                    WHEN ValidateInvariants
+                                    SHALL succeed-empty
+                                    post:
+                                      proj.projectionPhase' = "Running"
+                                      proj.haltReason' = "None"
+                                      proj.violationCount' = proj.violationCount
