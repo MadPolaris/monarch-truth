@@ -1,0 +1,104 @@
+# @req: REQ-1.2, REQ-3.6, REQ-3.8, REQ-5.1
+# ReadSideProjection.RebuildBlueGreen — SQLite WAL SPI atomic blue-green file-switch rebuild (audited exit from Halted or planned replay rebuild).
+slice ReadSideProjection.RebuildBlueGreen
+
+where:
+  isRunning      = proj.projectionPhase == "Running"       as "projection running"
+  isHalted       = proj.projectionPhase == "Halted"        as "projection halted fail-closed"
+  isRebuilding   = proj.projectionPhase == "Rebuilding"    as "blue-green rebuild in progress"
+  actStart       = rebuildAction == "Start"                as "start blue-green shadow rebuild"
+  actMarkReady   = rebuildAction == "MarkShadowReady"      as "mark shadow DB replay verified"
+  actCommitSwap  = rebuildAction == "CommitSwap"           as "atomically swap active SQLite WAL slot"
+  isBlue         = proj.activeBlueGreenSlot == "Blue"      as "Blue slot currently active"
+  isGreen        = proj.activeBlueGreenSlot == "Green"     as "Green slot currently active"
+
+axioms:
+  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
+  [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.areaMaxItems >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+
+rules:
+  [PROJ_RBG_START_NO_OPERATOR]   IF actStart and not operatorPresent
+                                 WHEN RebuildBlueGreen
+                                 THEN SHALL reject request with PROJECTION_REBUILD_OPERATOR_REQUIRED
+
+  [PROJ_RBG_START_NO_REASON]     IF actStart and operatorPresent and not reasonPresent
+                                 WHEN RebuildBlueGreen
+                                 THEN SHALL reject request with PROJECTION_REBUILD_REASON_REQUIRED
+
+  [PROJ_RBG_START_ALREADY]       IF actStart and operatorPresent and reasonPresent and isRebuilding
+                                 WHEN RebuildBlueGreen
+                                 THEN SHALL reject request with PROJECTION_REBUILD_ALREADY_IN_PROGRESS
+
+  [PROJ_RBG_START_FROM_RUNNING]  WHILE actStart and operatorPresent and reasonPresent and isRunning
+                                 WHEN RebuildBlueGreen
+                                 SHALL transition projectionPhase -> Rebuilding
+                                 post:
+                                   proj.projectionPhase' = "Rebuilding"
+                                   proj.haltReason' = "None"
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+                                   proj.activeBlueGreenSlot' = proj.activeBlueGreenSlot
+
+  [PROJ_RBG_START_FROM_HALTED]   WHILE actStart and operatorPresent and reasonPresent and isHalted
+                                 WHEN RebuildBlueGreen
+                                 SHALL transition projectionPhase -> Rebuilding
+                                 post:
+                                   proj.projectionPhase' = "Rebuilding"
+                                   proj.haltReason' = "None"
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+                                   proj.activeBlueGreenSlot' = proj.activeBlueGreenSlot
+
+  [PROJ_RBG_MARK_NOT_REBUILD]    IF actMarkReady and not isRebuilding
+                                 WHEN RebuildBlueGreen
+                                 THEN SHALL reject request with PROJECTION_NOT_REBUILDING
+
+  [PROJ_RBG_MARK_UNVERIFIED]     IF actMarkReady and isRebuilding and not proj.rebuildShadowReady and not shadowVerified
+                                 WHEN RebuildBlueGreen
+                                 THEN SHALL reject request with PROJECTION_SHADOW_VERIFICATION_FAILED
+
+  [PROJ_RBG_MARK_IDEMPOTENT]     WHILE actMarkReady and isRebuilding and proj.rebuildShadowReady
+                                 WHEN RebuildBlueGreen
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Rebuilding"
+                                   proj.haltReason' = "None"
+                                   proj.rebuildShadowReady' = true
+                                   proj.journalCursorCaughtUp' = true
+
+  [PROJ_RBG_MARK_READY]          WHILE actMarkReady and isRebuilding and not proj.rebuildShadowReady and shadowVerified
+                                 WHEN RebuildBlueGreen
+                                 SHALL transition projectionPhase -> Rebuilding
+                                 post:
+                                   proj.projectionPhase' = "Rebuilding"
+                                   proj.haltReason' = "None"
+                                   proj.rebuildShadowReady' = true
+                                   proj.journalCursorCaughtUp' = true
+
+  [PROJ_RBG_SWAP_NOT_REBUILD]    IF actCommitSwap and not isRebuilding
+                                 WHEN RebuildBlueGreen
+                                 THEN SHALL reject request with PROJECTION_NOT_REBUILDING
+
+  [PROJ_RBG_SWAP_NOT_READY]      IF actCommitSwap and isRebuilding and not proj.rebuildShadowReady
+                                 WHEN RebuildBlueGreen
+                                 THEN SHALL reject request with PROJECTION_SHADOW_NOT_READY
+
+  [PROJ_RBG_SWAP_BLUE_TO_GREEN]  WHILE actCommitSwap and isRebuilding and proj.rebuildShadowReady and isBlue
+                                 WHEN RebuildBlueGreen
+                                 SHALL transition projectionPhase -> Running
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.activeBlueGreenSlot' = "Green"
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = true
+
+  [PROJ_RBG_SWAP_GREEN_TO_BLUE]  WHILE actCommitSwap and isRebuilding and proj.rebuildShadowReady and isGreen
+                                 WHEN RebuildBlueGreen
+                                 SHALL transition projectionPhase -> Running
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.activeBlueGreenSlot' = "Blue"
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = true

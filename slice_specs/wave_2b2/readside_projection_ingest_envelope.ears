@@ -1,0 +1,225 @@
+# @req: REQ-1.2, REQ-3.4, REQ-3.6, REQ-3.8, REQ-3.9, REQ-3.10, REQ-4.3, REQ-5.4, REQ-6.2, REQ-6.3
+# ReadSideProjection.IngestEnvelope — ProjectionEnvelope continuity, idempotency, fail-closed halt on UNKNOWN_EVENT_TYPE / SEQUENCE_GAP, and conservation vs non-conservation side-branch & cross-WO GroupingLoad routing.
+slice ReadSideProjection.IngestEnvelope
+
+where:
+  isRunning      = proj.projectionPhase == "Running"                                  as "projection actively consuming journal envelopes"
+  isHalted       = proj.projectionPhase == "Halted"                                   as "projection halted fail-closed on prior violation or gap"
+  isRebuilding   = proj.projectionPhase == "Rebuilding"                               as "blue-green shadow rebuild in progress"
+  idValid        = identityMatches                                                    as "envelope correlationId and aggregateId match target key"
+  tsValid        = occurredAtMillis > 0                                               as "envelope occurredAtMillis is strictly positive UTC epoch ms"
+  schemaOk       = schemaSupported                                                    as "envelope schemaVersion is supported"
+  eventKnown     = eventTypeKnown                                                     as "envelope eventType is registered in P0 §2"
+  isDuplicate    = envelopeGlobalSeq <= proj.lastGlobalSeq and envelopeAggregateSeq <= proj.lastAggregateSeq as "already folded envelope (idempotent replay)"
+  dupSeqMismatch = envelopeGlobalSeq <= proj.lastGlobalSeq and envelopeAggregateSeq > proj.lastAggregateSeq  as "globalSeq regression with forward aggregateSeq"
+  globalGap      = envelopeGlobalSeq > proj.lastGlobalSeq + 1                         as "globalSeq skipped ahead beyond +1"
+  nextGlobal     = envelopeGlobalSeq == proj.lastGlobalSeq + 1                        as "globalSeq is strictly contiguous +1"
+  aggSeqGap      = envelopeAggregateSeq != proj.lastAggregateSeq + 1                  as "same-aggregate sequenceNr is not strictly +1"
+  nextAgg        = envelopeAggregateSeq == proj.lastAggregateSeq + 1                  as "same-aggregate sequenceNr is strictly +1"
+  entryOk        = targetEntryExists                                                  as "target read-table row exists (or root init event)"
+  flagOk         = storedFlagMatches                                                  as "stored vs envelope conservation/decision flag matches"
+  itemsNonNeg    = deltaItems >= 0                                                    as "deltaItems is non-negative"
+  amountNonNeg   = deltaAmountMinor >= 0                                              as "deltaAmountMinor is non-negative"
+
+axioms:
+  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
+  [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.areaMaxItems >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+
+rules:
+  [PROJ_ING_HALTED]              IF isHalted
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_HALTED
+
+  [PROJ_ING_REBUILDING]          IF isRebuilding
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_REBUILDING
+
+  [PROJ_ING_ID_MISMATCH]         IF isRunning and not idValid
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_INVALID_ENVELOPE_IDENTITY
+
+  [PROJ_ING_BAD_TIMESTAMP]       IF isRunning and idValid and not tsValid
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_INVALID_TIMESTAMP
+
+  [PROJ_ING_BAD_SCHEMA]          WHILE isRunning and idValid and tsValid and not schemaOk
+                                 WHEN IngestEnvelope
+                                 SHALL transition projectionPhase -> Halted
+                                 post:
+                                   proj.projectionPhase' = "Halted"
+                                   proj.haltReason' = "UnknownEventType"
+                                   proj.violationCount' = proj.violationCount + 1
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_ING_UNKNOWN_EVENT]       WHILE isRunning and idValid and tsValid and schemaOk and not eventKnown
+                                 WHEN IngestEnvelope
+                                 SHALL transition projectionPhase -> Halted
+                                 post:
+                                   proj.projectionPhase' = "Halted"
+                                   proj.haltReason' = "UnknownEventType"
+                                   proj.violationCount' = proj.violationCount + 1
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_ING_IDEMPOTENT_DUP]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and isDuplicate
+                                 WHEN IngestEnvelope
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.lastGlobalSeq' = proj.lastGlobalSeq
+                                   proj.lastAggregateSeq' = proj.lastAggregateSeq
+                                   proj.timelineEntryCount' = proj.timelineEntryCount
+
+  [PROJ_ING_DUP_AGG_MISMATCH]    WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and dupSeqMismatch
+                                 WHEN IngestEnvelope
+                                 SHALL transition projectionPhase -> Halted
+                                 post:
+                                   proj.projectionPhase' = "Halted"
+                                   proj.haltReason' = "SequenceGap"
+                                   proj.violationCount' = proj.violationCount + 1
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_ING_GLOBAL_SEQ_GAP]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and globalGap
+                                 WHEN IngestEnvelope
+                                 SHALL transition projectionPhase -> Halted
+                                 post:
+                                   proj.projectionPhase' = "Halted"
+                                   proj.haltReason' = "SequenceGap"
+                                   proj.violationCount' = proj.violationCount + 1
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_ING_AGG_SEQ_GAP]         WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and aggSeqGap
+                                 WHEN IngestEnvelope
+                                 SHALL transition projectionPhase -> Halted
+                                 post:
+                                   proj.projectionPhase' = "Halted"
+                                   proj.haltReason' = "SequenceGap"
+                                   proj.violationCount' = proj.violationCount + 1
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_ING_TARGET_MISSING]      IF isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and not entryOk
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_TARGET_ENTRY_NOT_FOUND
+
+  [PROJ_ING_FLAG_CONFLICT]       IF isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and not flagOk
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_STORED_FLAG_CONFLICT
+
+  [PROJ_ING_NEG_ITEMS]           IF isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and not itemsNonNeg
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_NEGATIVE_ITEMS
+
+  [PROJ_ING_NEG_AMOUNT]          IF isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and not amountNonNeg
+                                 WHEN IngestEnvelope
+                                 THEN SHALL reject request with PROJECTION_NEGATIVE_AMOUNT
+
+  [PROJ_ING_FOLD_GROUPING_LAG]   WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and isGroupingLoad and moreJournalPending
+                                 WHEN IngestEnvelope
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.lastGlobalSeq' = envelopeGlobalSeq
+                                   proj.lastAggregateSeq' = envelopeAggregateSeq
+                                   proj.groupingLoadCount' = proj.groupingLoadCount + 1
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+                                   proj.woDispatchedItems' = proj.woDispatchedItems
+                                   proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
+                                   proj.lotTotalItems' = proj.lotTotalItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_ING_FOLD_GROUPING_SYNC]  WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and isGroupingLoad and not moreJournalPending
+                                 WHEN IngestEnvelope
+                                 SHALL transition projectionPhase -> Running
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.lastGlobalSeq' = envelopeGlobalSeq
+                                   proj.lastAggregateSeq' = envelopeAggregateSeq
+                                   proj.groupingLoadCount' = proj.groupingLoadCount + 1
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+                                   proj.woDispatchedItems' = proj.woDispatchedItems
+                                   proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
+                                   proj.lotTotalItems' = proj.lotTotalItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor
+                                   proj.journalCursorCaughtUp' = true
+
+  [PROJ_ING_FOLD_SIDE_LAG]       WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not isGroupingLoad and not countsTowardConservation and moreJournalPending
+                                 WHEN IngestEnvelope
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.lastGlobalSeq' = envelopeGlobalSeq
+                                   proj.lastAggregateSeq' = envelopeAggregateSeq
+                                   proj.sideBranchCount' = proj.sideBranchCount + 1
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+                                   proj.woDispatchedItems' = proj.woDispatchedItems
+                                   proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
+                                   proj.woInFlightItems' = proj.woInFlightItems
+                                   proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor
+                                   proj.lotLiveBranchItems' = proj.lotLiveBranchItems
+                                   proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_ING_FOLD_SIDE_SYNC]      WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not isGroupingLoad and not countsTowardConservation and not moreJournalPending
+                                 WHEN IngestEnvelope
+                                 SHALL transition projectionPhase -> Running
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.lastGlobalSeq' = envelopeGlobalSeq
+                                   proj.lastAggregateSeq' = envelopeAggregateSeq
+                                   proj.sideBranchCount' = proj.sideBranchCount + 1
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+                                   proj.woDispatchedItems' = proj.woDispatchedItems
+                                   proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
+                                   proj.woInFlightItems' = proj.woInFlightItems
+                                   proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor
+                                   proj.lotLiveBranchItems' = proj.lotLiveBranchItems
+                                   proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor
+                                   proj.journalCursorCaughtUp' = true
+
+  [PROJ_ING_FOLD_PRIMARY_LAG]    WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not isGroupingLoad and countsTowardConservation and moreJournalPending
+                                 WHEN IngestEnvelope
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.lastGlobalSeq' = envelopeGlobalSeq
+                                   proj.lastAggregateSeq' = envelopeAggregateSeq
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+                                   proj.woDispatchedItems' = proj.woDispatchedItems + deltaItems
+                                   proj.woInFlightItems' = proj.woInFlightItems + deltaItems
+                                   proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor + deltaAmountMinor
+                                   proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor + deltaAmountMinor
+                                   proj.lotTotalItems' = proj.lotTotalItems + deltaItems
+                                   proj.lotLiveBranchItems' = proj.lotLiveBranchItems + deltaItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor + deltaAmountMinor
+                                   proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor + deltaAmountMinor
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_ING_FOLD_PRIMARY_SYNC]   WHILE isRunning and idValid and tsValid and schemaOk and eventKnown and nextGlobal and nextAgg and entryOk and flagOk and itemsNonNeg and amountNonNeg and not isGroupingLoad and countsTowardConservation and not moreJournalPending
+                                 WHEN IngestEnvelope
+                                 SHALL transition projectionPhase -> Running
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.lastGlobalSeq' = envelopeGlobalSeq
+                                   proj.lastAggregateSeq' = envelopeAggregateSeq
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+                                   proj.woDispatchedItems' = proj.woDispatchedItems + deltaItems
+                                   proj.woInFlightItems' = proj.woInFlightItems + deltaItems
+                                   proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor + deltaAmountMinor
+                                   proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor + deltaAmountMinor
+                                   proj.lotTotalItems' = proj.lotTotalItems + deltaItems
+                                   proj.lotLiveBranchItems' = proj.lotLiveBranchItems + deltaItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor + deltaAmountMinor
+                                   proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor + deltaAmountMinor
+                                   proj.journalCursorCaughtUp' = true

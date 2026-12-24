@@ -1,0 +1,70 @@
+# @req: REQ-1.2, REQ-3.9, REQ-3.10, REQ-5.1
+# MonitorUi.SubmitControlAction — Control mode actions (Paused-Lot Inspector Release/Step/Disposition, LotNodesScope BreakpointPolicy, Rotation) with mandatory operatorId+reason, zero ClearAnyHold, zero GlobalBreakpoint, and C-08 BREAKPOINT_HOLD_NOT_FOUND guard.
+slice MonitorUi.SubmitControlAction
+
+where:
+  isReplay       = ui.dataSourceMode == "Replay"              as "REPLAY mode blocks all control actions"
+  isReadOnly     = ui.authzMode == "ReadOnly"                 as "ReadOnly mode blocks control actions"
+  isHalted       = ui.connectionState == "ProjectionHalted"   as "halted projection blocks control actions"
+  isClearAny     = actionKind == "ClearAnyHold"               as "forbidden arbitrary hold clear action"
+  isGlobalBp     = actionKind == "GlobalBreakpoint"           as "forbidden global single-step switch (F-13/C-12)"
+  isRelBp        = actionKind == "ReleaseBreakpoint"          as "release breakpoint hold action"
+  isOtherValid   = actionKind == "StepToNextOutcome" or actionKind == "ApplyDisposition" or actionKind == "UpsertBreakpointPolicy" or actionKind == "InitiateRotation" as "valid non-release control action"
+
+axioms:
+  [AX-UI-MODE-MUTEX] ALWAYS ((ui.dataSourceMode == "Live" and ui.liveBadgeVisible and not ui.replayBadgeVisible) or (ui.dataSourceMode == "Replay" and not ui.liveBadgeVisible and ui.replayBadgeVisible))
+  [AX-UI-CTRL-GATE]  ALWAYS ((ui.controlChannelEnabled and ui.dataSourceMode == "Live" and ui.authzMode == "Control" and ui.connectionState != "ProjectionHalted") or (not ui.controlChannelEnabled and (ui.dataSourceMode == "Replay" or ui.authzMode == "ReadOnly" or ui.connectionState == "ProjectionHalted")))
+  [AX-UI-BOUNDS]     ALWAYS (ui.conwipActiveWipItems == ui.inFlightItems + ui.uncertainHeldItems + ui.pendingBreakpointItems and ui.totalUnits == ui.availableUnits + ui.busyUnits and ui.inFlightItems >= 0 and ui.uncertainHeldItems >= 0 and ui.pendingBreakpointItems >= 0 and ui.availableUnits >= 0 and ui.busyUnits >= 0 and ui.replaySeq >= 0)
+
+rules:
+  [UI_CTRL_DISABLED_REPLAY]      IF isReplay
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_CONTROL_DISABLED_IN_REPLAY
+
+  [UI_CTRL_REQUIRES_CTRL_MODE]   IF not isReplay and isReadOnly
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_CONTROL_REQUIRES_CONTROL_MODE
+
+  [UI_CTRL_BLOCKED_HALTED]       IF not isReplay and not isReadOnly and isHalted
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_CONTROL_BLOCKED_BY_PROJECTION_HALT
+
+  [UI_CTRL_NO_OPERATOR]          IF ui.controlChannelEnabled and not operatorPresent
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_AUDIT_OPERATOR_REQUIRED
+
+  [UI_CTRL_NO_REASON]            IF ui.controlChannelEnabled and operatorPresent and not reasonPresent
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_AUDIT_REASON_REQUIRED
+
+  [UI_CTRL_FORBID_CLEAR_ANY]     IF ui.controlChannelEnabled and operatorPresent and reasonPresent and isClearAny
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_ARBITRARY_HOLD_CLEAR_FORBIDDEN
+
+  [UI_CTRL_FORBID_GLOBAL_BP]     IF ui.controlChannelEnabled and operatorPresent and reasonPresent and isGlobalBp
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_GLOBAL_BREAKPOINT_FORBIDDEN
+
+  [UI_CTRL_TARGET_MISSING]       IF ui.controlChannelEnabled and operatorPresent and reasonPresent and (isRelBp or isOtherValid) and not targetEntryExists
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_TARGET_ENTRY_NOT_FOUND
+
+  [UI_CTRL_IDENTITY_MISMATCH]    IF ui.controlChannelEnabled and operatorPresent and reasonPresent and (isRelBp or isOtherValid) and targetEntryExists and not identityMatches
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with UI_TARGET_IDENTITY_MISMATCH
+
+  [UI_CTRL_NON_BP_HOLD_REJECT]   IF ui.controlChannelEnabled and operatorPresent and reasonPresent and isRelBp and targetEntryExists and identityMatches and not storedHoldIsBreakpoint
+                                 WHEN SubmitControlAction
+                                 THEN SHALL reject request with BREAKPOINT_HOLD_NOT_FOUND
+
+  [UI_CTRL_RELEASE_BP_OK]        WHILE ui.controlChannelEnabled and operatorPresent and reasonPresent and isRelBp and targetEntryExists and identityMatches and storedHoldIsBreakpoint
+                                 WHEN SubmitControlAction
+                                 SHALL succeed-empty
+                                 post:
+                                   ui.controlChannelEnabled' = true
+
+  [UI_CTRL_ACTION_DISPATCHED]    WHILE ui.controlChannelEnabled and operatorPresent and reasonPresent and isOtherValid and targetEntryExists and identityMatches
+                                 WHEN SubmitControlAction
+                                 SHALL succeed-empty
+                                 post:
+                                   ui.controlChannelEnabled' = true

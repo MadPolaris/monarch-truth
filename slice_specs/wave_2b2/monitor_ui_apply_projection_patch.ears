@@ -1,0 +1,158 @@
+# @req: REQ-1.2, REQ-3.9, REQ-3.10, REQ-6.2
+# MonitorUi.ApplyProjectionPatch — Projection honesty UI (lag/disconnect/snapshot/halted), 6 Mandatory Fixes (live I-1 d, DEV single-source, BATCH QTY > 0, CONWIP with pendingBreakpoint, HistorySummary same-source timestamps), and 15m/60m escalation NEVER auto-release.
+slice MonitorUi.ApplyProjectionPatch
+
+where:
+  modeOk         = patchSourceMatchesMode                                                                          as "patch source (Live/Replay) matches active dataSourceMode"
+  negInFlight    = patchInFlightItems < 0                                                                          as "negative inFlightItems"
+  negUncertain   = patchUncertainHeldItems < 0                                                                     as "negative uncertainHeldItems"
+  negPendingBp   = patchPendingBreakpointItems < 0                                                                 as "negative pendingBreakpointItems"
+  negAvailUnits  = patchAvailableUnits < 0                                                                         as "negative availableUnits"
+  negBusyUnits   = patchBusyUnits < 0                                                                              as "negative busyUnits"
+  metricsNonNeg  = patchInFlightItems >= 0 and patchUncertainHeldItems >= 0 and patchPendingBreakpointItems >= 0 and patchAvailableUnits >= 0 and patchBusyUnits >= 0 as "all non-negative metrics valid"
+  conwipMatches  = patchActiveWipItems == patchInFlightItems + patchUncertainHeldItems + patchPendingBreakpointItems as "Must-Fix 5: activeWip includes pendingBreakpoint"
+  devMatches     = patchTotalUnits == patchAvailableUnits + patchBusyUnits                                         as "Must-Fix 3: DEV counts strictly single-source"
+  deltaZero      = patchDeltaItems == 0 and patchDeltaAmountMinor == 0                                             as "Must-Fix 1: live conservation d == 0 on both dimensions"
+  deltaNonZero   = patchDeltaItems != 0 or patchDeltaAmountMinor != 0                                              as "Must-Fix 1: conservation breach flags red alert"
+  isPatchHalted  = patchConnection == "ProjectionHalted"                                                           as "projection halted fail-closed"
+  isLiveCtrl     = ui.dataSourceMode == "Live" and ui.authzMode == "Control"                                       as "live control mode active"
+
+axioms:
+  [AX-UI-MODE-MUTEX] ALWAYS ((ui.dataSourceMode == "Live" and ui.liveBadgeVisible and not ui.replayBadgeVisible) or (ui.dataSourceMode == "Replay" and not ui.liveBadgeVisible and ui.replayBadgeVisible))
+  [AX-UI-CTRL-GATE]  ALWAYS ((ui.controlChannelEnabled and ui.dataSourceMode == "Live" and ui.authzMode == "Control" and ui.connectionState != "ProjectionHalted") or (not ui.controlChannelEnabled and (ui.dataSourceMode == "Replay" or ui.authzMode == "ReadOnly" or ui.connectionState == "ProjectionHalted")))
+  [AX-UI-BOUNDS]     ALWAYS (ui.conwipActiveWipItems == ui.inFlightItems + ui.uncertainHeldItems + ui.pendingBreakpointItems and ui.totalUnits == ui.availableUnits + ui.busyUnits and ui.inFlightItems >= 0 and ui.uncertainHeldItems >= 0 and ui.pendingBreakpointItems >= 0 and ui.availableUnits >= 0 and ui.busyUnits >= 0 and ui.replaySeq >= 0)
+
+rules:
+  [UI_PATCH_MODE_MISMATCH]       IF not modeOk
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_PATCH_MODE_MISMATCH
+
+  [UI_PATCH_ZERO_ITEM_PB]        IF modeOk and zeroItemBatchPresent
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_ZERO_ITEM_BATCH_FORBIDDEN
+
+  [UI_PATCH_SYNTHETIC_HISTORY]   IF modeOk and not zeroItemBatchPresent and historyTimestampSynthesized
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_SYNTHETIC_HISTORY_TIMESTAMP_FORBIDDEN
+
+  [UI_PATCH_AUTO_RELEASE_BAN]    IF modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and autoReleaseAttempted
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_ESCALATION_AUTO_RELEASE_FORBIDDEN
+
+  [UI_PATCH_NEG_INFLIGHT]        IF modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and negInFlight
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_NEGATIVE_METRIC_FORBIDDEN
+
+  [UI_PATCH_NEG_UNCERTAIN]       IF modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and not negInFlight and negUncertain
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_NEGATIVE_METRIC_FORBIDDEN
+
+  [UI_PATCH_NEG_PENDING_BP]      IF modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and not negInFlight and not negUncertain and negPendingBp
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_NEGATIVE_METRIC_FORBIDDEN
+
+  [UI_PATCH_NEG_AVAIL_UNITS]     IF modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and not negInFlight and not negUncertain and not negPendingBp and negAvailUnits
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_NEGATIVE_METRIC_FORBIDDEN
+
+  [UI_PATCH_NEG_BUSY_UNITS]      IF modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and not negInFlight and not negUncertain and not negPendingBp and not negAvailUnits and negBusyUnits
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_NEGATIVE_METRIC_FORBIDDEN
+
+  [UI_PATCH_CONWIP_MISMATCH]     IF modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and not conwipMatches
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_CONWIP_FORMULA_MISMATCH
+
+  [UI_PATCH_DEV_DIVERGENT]       IF modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and not devMatches
+                                 WHEN ApplyProjectionPatch
+                                 THEN SHALL reject request with UI_DEV_COUNT_DIVERGENT
+
+  [UI_PATCH_PROJECTION_HALTED]   WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and isPatchHalted
+                                 WHEN ApplyProjectionPatch
+                                 SHALL transition connectionState -> ProjectionHalted
+                                 post:
+                                   ui.connectionState' = "ProjectionHalted"
+                                   ui.controlChannelEnabled' = false
+                                   ui.conservationDeltaItems' = patchDeltaItems
+                                   ui.conservationDeltaAmountMinor' = patchDeltaAmountMinor
+                                   ui.conservationRedAlert' = true
+                                   ui.inFlightItems' = patchInFlightItems
+                                   ui.uncertainHeldItems' = patchUncertainHeldItems
+                                   ui.pendingBreakpointItems' = patchPendingBreakpointItems
+                                   ui.conwipActiveWipItems' = patchActiveWipItems
+                                   ui.availableUnits' = patchAvailableUnits
+                                   ui.busyUnits' = patchBusyUnits
+                                   ui.totalUnits' = patchTotalUnits
+                                   ui.escalationAlertLevel' = patchEscalationLevel
+
+  [UI_PATCH_HEALTHY_CONSERVED_CTRL] WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and not isPatchHalted and deltaZero and isLiveCtrl
+                                 WHEN ApplyProjectionPatch
+                                 SHALL transition connectionState -> Synced
+                                 post:
+                                   ui.connectionState' = patchConnection
+                                   ui.controlChannelEnabled' = true
+                                   ui.conservationDeltaItems' = 0
+                                   ui.conservationDeltaAmountMinor' = 0
+                                   ui.conservationRedAlert' = false
+                                   ui.inFlightItems' = patchInFlightItems
+                                   ui.uncertainHeldItems' = patchUncertainHeldItems
+                                   ui.pendingBreakpointItems' = patchPendingBreakpointItems
+                                   ui.conwipActiveWipItems' = patchActiveWipItems
+                                   ui.availableUnits' = patchAvailableUnits
+                                   ui.busyUnits' = patchBusyUnits
+                                   ui.totalUnits' = patchTotalUnits
+                                   ui.escalationAlertLevel' = patchEscalationLevel
+
+  [UI_PATCH_HEALTHY_CONSERVED_RO] WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and not isPatchHalted and deltaZero and not isLiveCtrl
+                                 WHEN ApplyProjectionPatch
+                                 SHALL transition connectionState -> Synced
+                                 post:
+                                   ui.connectionState' = patchConnection
+                                   ui.controlChannelEnabled' = false
+                                   ui.conservationDeltaItems' = 0
+                                   ui.conservationDeltaAmountMinor' = 0
+                                   ui.conservationRedAlert' = false
+                                   ui.inFlightItems' = patchInFlightItems
+                                   ui.uncertainHeldItems' = patchUncertainHeldItems
+                                   ui.pendingBreakpointItems' = patchPendingBreakpointItems
+                                   ui.conwipActiveWipItems' = patchActiveWipItems
+                                   ui.availableUnits' = patchAvailableUnits
+                                   ui.busyUnits' = patchBusyUnits
+                                   ui.totalUnits' = patchTotalUnits
+                                   ui.escalationAlertLevel' = patchEscalationLevel
+
+  [UI_PATCH_BREACH_CTRL]         WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and not isPatchHalted and deltaNonZero and isLiveCtrl
+                                 WHEN ApplyProjectionPatch
+                                 SHALL transition connectionState -> Synced
+                                 post:
+                                   ui.connectionState' = patchConnection
+                                   ui.controlChannelEnabled' = true
+                                   ui.conservationDeltaItems' = patchDeltaItems
+                                   ui.conservationDeltaAmountMinor' = patchDeltaAmountMinor
+                                   ui.conservationRedAlert' = true
+                                   ui.inFlightItems' = patchInFlightItems
+                                   ui.uncertainHeldItems' = patchUncertainHeldItems
+                                   ui.pendingBreakpointItems' = patchPendingBreakpointItems
+                                   ui.conwipActiveWipItems' = patchActiveWipItems
+                                   ui.availableUnits' = patchAvailableUnits
+                                   ui.busyUnits' = patchBusyUnits
+                                   ui.totalUnits' = patchTotalUnits
+                                   ui.escalationAlertLevel' = patchEscalationLevel
+
+  [UI_PATCH_BREACH_RO]           WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and not isPatchHalted and deltaNonZero and not isLiveCtrl
+                                 WHEN ApplyProjectionPatch
+                                 SHALL transition connectionState -> Synced
+                                 post:
+                                   ui.connectionState' = patchConnection
+                                   ui.controlChannelEnabled' = false
+                                   ui.conservationDeltaItems' = patchDeltaItems
+                                   ui.conservationDeltaAmountMinor' = patchDeltaAmountMinor
+                                   ui.conservationRedAlert' = true
+                                   ui.inFlightItems' = patchInFlightItems
+                                   ui.uncertainHeldItems' = patchUncertainHeldItems
+                                   ui.pendingBreakpointItems' = patchPendingBreakpointItems
+                                   ui.conwipActiveWipItems' = patchActiveWipItems
+                                   ui.availableUnits' = patchAvailableUnits
+                                   ui.busyUnits' = patchBusyUnits
+                                   ui.totalUnits' = patchTotalUnits
+                                   ui.escalationAlertLevel' = patchEscalationLevel

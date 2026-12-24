@@ -1,0 +1,104 @@
+# @req: REQ-1.2, REQ-5.1, REQ-5.4
+# ReadSideApi.HandleSseStream — GET /monitor/stream?lastSeenSeq= catch-up, SNAPSHOT_REQUIRED gap fallback, and slow-client fallback without stalling projection.
+slice ReadSideApi.HandleSseStream
+
+where:
+  isStopped      = api.serverState == "Stopped"                                           as "server stopped"
+  isRunning      = api.serverState == "Running"                                           as "server running"
+  isGet          = httpMethod == "GET"                                                    as "HTTP GET method"
+  isReadToken    = tokenRole == "MonitorReadOnly"                                         as "MonitorReadOnly token"
+  opConnect      = sseOp == "Connect"                                                     as "SSE client connect/resume"
+  opDeliver      = sseOp == "DeliverPatch"                                                as "deliver full-row SSE patch"
+  opDisconnect   = sseOp == "Disconnect"                                                  as "SSE client disconnect"
+  isDisconnected = api.sseClientState == "Disconnected"                                   as "no active SSE session"
+  isStreaming    = api.sseClientState == "Streaming"                                      as "active SSE streaming session"
+  isFallback     = api.sseClientState == "SnapshotRequired" or api.sseClientState == "SlowFallback" as "client requires snapshot resync"
+  seqNeg         = lastSeenSeq < 0                                                        as "negative lastSeenSeq"
+  seqFuture      = lastSeenSeq > api.lastServedSeq                                        as "lastSeenSeq ahead of lastServedSeq"
+  seqTooOld      = lastSeenSeq >= 0 and lastSeenSeq < api.retentionFloorSeq               as "lastSeenSeq older than retention floor (SNAPSHOT_REQUIRED)"
+  seqInWindow    = lastSeenSeq >= api.retentionFloorSeq and lastSeenSeq <= api.lastServedSeq as "lastSeenSeq within catch-up window"
+  capacityFull   = api.activeSseClients >= api.maxSseClients                              as "SSE client cap reached"
+
+axioms:
+  [AX-API-STATE]  ALWAYS ((api.serverState == "Stopped" and api.sseClientState == "Disconnected" and api.activeSseClients == 0) or api.serverState == "Running")
+  [AX-API-BOUNDS] ALWAYS (api.lastServedSeq >= 0 and api.retentionFloorSeq >= 0 and api.retentionFloorSeq <= api.lastServedSeq and api.activeSseClients >= 0 and api.maxSseClients >= 1 and api.activeSseClients <= api.maxSseClients and api.maxBodyBytes >= 1 and api.maxWorkers >= 1)
+
+rules:
+  [API_SSE_SERVER_STOPPED]       IF isStopped
+                                 WHEN HandleSseStream
+                                 THEN SHALL reject request with API_SERVER_STOPPED
+
+  [API_SSE_METHOD_NOT_ALLOWED]   IF isRunning and not isGet
+                                 WHEN HandleSseStream
+                                 THEN SHALL reject request with HTTP_METHOD_NOT_ALLOWED_405
+
+  [API_SSE_UNAUTHORIZED]         IF isRunning and isGet and not tokenValid
+                                 WHEN HandleSseStream
+                                 THEN SHALL reject request with HTTP_UNAUTHORIZED_401
+
+  [API_SSE_TOKEN_ISOLATION]      IF isRunning and isGet and tokenValid and not isReadToken
+                                 WHEN HandleSseStream
+                                 THEN SHALL reject request with HTTP_FORBIDDEN_TOKEN_ISOLATION_403
+
+  [API_SSE_NEG_SEQ]              IF isRunning and isGet and tokenValid and isReadToken and opConnect and seqNeg
+                                 WHEN HandleSseStream
+                                 THEN SHALL reject request with SSE_INVALID_LAST_SEEN_SEQ_400
+
+  [API_SSE_FUTURE_SEQ]           IF isRunning and isGet and tokenValid and isReadToken and opConnect and seqFuture
+                                 WHEN HandleSseStream
+                                 THEN SHALL reject request with SSE_FUTURE_SEQ_400
+
+  [API_SSE_CAPACITY_EXCEEDED]    IF isRunning and isGet and tokenValid and isReadToken and opConnect and isDisconnected and not seqNeg and not seqFuture and capacityFull
+                                 WHEN HandleSseStream
+                                 THEN SHALL reject request with SSE_CLIENT_CAPACITY_EXCEEDED_503
+
+  [API_SSE_SNAPSHOT_REQUIRED]    WHILE isRunning and isGet and tokenValid and isReadToken and opConnect and seqTooOld and (not isDisconnected or not capacityFull)
+                                 WHEN HandleSseStream
+                                 SHALL transition sseClientState -> SnapshotRequired
+                                 post:
+                                   api.sseClientState' = "SnapshotRequired"
+
+  [API_SSE_CONNECT_NEW]          WHILE isRunning and isGet and tokenValid and isReadToken and opConnect and isDisconnected and seqInWindow and not capacityFull
+                                 WHEN HandleSseStream
+                                 SHALL transition sseClientState -> Streaming
+                                 post:
+                                   api.sseClientState' = "Streaming"
+                                   api.activeSseClients' = api.activeSseClients + 1
+
+  [API_SSE_RESUME_STREAMING]     WHILE isRunning and isGet and tokenValid and isReadToken and opConnect and (isStreaming or isFallback) and seqInWindow
+                                 WHEN HandleSseStream
+                                 SHALL transition sseClientState -> Streaming
+                                 post:
+                                   api.sseClientState' = "Streaming"
+
+  [API_SSE_DELIVER_NOT_STREAM]   IF isRunning and isGet and tokenValid and isReadToken and opDeliver and not isStreaming
+                                 WHEN HandleSseStream
+                                 THEN SHALL reject request with SSE_CLIENT_NOT_STREAMING
+
+  [API_SSE_SLOW_CLIENT_FALLBACK] WHILE isRunning and isGet and tokenValid and isReadToken and opDeliver and isStreaming and clientQueueFull
+                                 WHEN HandleSseStream
+                                 SHALL transition sseClientState -> SlowFallback
+                                 post:
+                                   api.sseClientState' = "SlowFallback"
+                                   api.projectionState' = api.projectionState
+
+  [API_SSE_DELIVER_OK]           WHILE isRunning and isGet and tokenValid and isReadToken and opDeliver and isStreaming and not clientQueueFull
+                                 WHEN HandleSseStream
+                                 SHALL succeed-empty
+                                 post:
+                                   api.sseClientState' = "Streaming"
+                                   api.projectionState' = api.projectionState
+
+  [API_SSE_DISCONNECT_ACTIVE]    WHILE isRunning and isGet and tokenValid and isReadToken and opDisconnect and not isDisconnected and api.activeSseClients > 0
+                                 WHEN HandleSseStream
+                                 SHALL transition sseClientState -> Disconnected
+                                 post:
+                                   api.sseClientState' = "Disconnected"
+                                   api.activeSseClients' = api.activeSseClients - 1
+
+  [API_SSE_DISCONNECT_IDLE]      WHILE isRunning and isGet and tokenValid and isReadToken and opDisconnect and (isDisconnected or api.activeSseClients == 0)
+                                 WHEN HandleSseStream
+                                 SHALL transition sseClientState -> Disconnected
+                                 post:
+                                   api.sseClientState' = "Disconnected"
+                                   api.activeSseClients' = 0

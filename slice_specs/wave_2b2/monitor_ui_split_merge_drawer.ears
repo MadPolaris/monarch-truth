@@ -1,0 +1,39 @@
+# @req: REQ-1.2, REQ-6.2
+# MonitorUi.ConfigureSplitMergeDrawer — L0/L1 split-merge timeline drawer (EVENT-ORDER / WALL-TIME axis, single ITEMS | AMOUNT_MINOR encoding ban on dual encoding, cross-WO SAME-LOAD never merge edge, scale guardrails).
+slice MonitorUi.ConfigureSplitMergeDrawer
+
+where:
+  countValid = branchCount >= 0 as "branchCount is non-negative"
+
+axioms:
+  [AX-UI-MODE-MUTEX] ALWAYS ((ui.dataSourceMode == "Live" and ui.liveBadgeVisible and not ui.replayBadgeVisible) or (ui.dataSourceMode == "Replay" and not ui.liveBadgeVisible and ui.replayBadgeVisible))
+  [AX-UI-CTRL-GATE]  ALWAYS ((ui.controlChannelEnabled and ui.dataSourceMode == "Live" and ui.authzMode == "Control" and ui.connectionState != "ProjectionHalted") or (not ui.controlChannelEnabled and (ui.dataSourceMode == "Replay" or ui.authzMode == "ReadOnly" or ui.connectionState == "ProjectionHalted")))
+  [AX-UI-BOUNDS]     ALWAYS (ui.conwipActiveWipItems == ui.inFlightItems + ui.uncertainHeldItems + ui.pendingBreakpointItems and ui.totalUnits == ui.availableUnits + ui.busyUnits and ui.inFlightItems >= 0 and ui.uncertainHeldItems >= 0 and ui.pendingBreakpointItems >= 0 and ui.availableUnits >= 0 and ui.busyUnits >= 0 and ui.replaySeq >= 0)
+
+rules:
+  [UI_SM_FORBID_DUAL_ENCODING]   IF dualEncodingRequested
+                                 WHEN ConfigureSplitMergeDrawer
+                                 THEN SHALL reject request with UI_DUAL_BANDWIDTH_ENCODING_FORBIDDEN
+
+  [UI_SM_FORBID_CROSS_WO_MERGE]  IF not dualEncodingRequested and crossWoMergeEdgeRequested
+                                 WHEN ConfigureSplitMergeDrawer
+                                 THEN SHALL reject request with UI_CROSS_WO_MERGE_EDGE_FORBIDDEN
+
+  [UI_SM_LOT_NOT_FOUND]          IF not dualEncodingRequested and not crossWoMergeEdgeRequested and not targetEntryExists
+                                 WHEN ConfigureSplitMergeDrawer
+                                 THEN SHALL reject request with UI_LOT_NOT_FOUND
+
+  [UI_SM_LOT_ID_MISMATCH]        IF not dualEncodingRequested and not crossWoMergeEdgeRequested and targetEntryExists and not lotIdMatches
+                                 WHEN ConfigureSplitMergeDrawer
+                                 THEN SHALL reject request with UI_LOT_IDENTITY_MISMATCH
+
+  [UI_SM_NEG_BRANCH_COUNT]       IF not dualEncodingRequested and not crossWoMergeEdgeRequested and targetEntryExists and lotIdMatches and not countValid
+                                 WHEN ConfigureSplitMergeDrawer
+                                 THEN SHALL reject request with UI_INVALID_BRANCH_COUNT
+
+  [UI_SM_CONFIGURE_OK]           WHILE not dualEncodingRequested and not crossWoMergeEdgeRequested and targetEntryExists and lotIdMatches and countValid
+                                 WHEN ConfigureSplitMergeDrawer
+                                 SHALL succeed-empty
+                                 post:
+                                   ui.timelineAxisMode' = targetAxis
+                                   ui.bandwidthEncoding' = targetEncoding

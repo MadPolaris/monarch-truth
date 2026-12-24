@@ -1,0 +1,87 @@
+# @req: REQ-1.2, REQ-5.1, REQ-5.4
+# ReadSideApi.ManageLifecycle — Co-located/standalone server bootstrap, R-19 bounded worker/body/SSE limits, graceful stop handle closure, and projection health sync.
+slice ReadSideApi.ManageLifecycle
+
+where:
+  isStopped      = api.serverState == "Stopped"          as "HTTP/SSE server is stopped"
+  isRunning      = api.serverState == "Running"          as "HTTP/SSE server is running"
+  opStart        = lifecycleOp == "Start"                as "start server with parameterized bounds"
+  opStop         = lifecycleOp == "Stop"                 as "stop server and close all SSE/actor handles"
+  opSyncHealthy  = lifecycleOp == "SyncHealthy"          as "sync projection state to Healthy"
+  opSyncLagging  = lifecycleOp == "SyncLagging"          as "sync projection state to Lagging"
+  opSyncHalted   = lifecycleOp == "SyncHalted"           as "sync projection state to Halted"
+
+axioms:
+  [AX-API-STATE]  ALWAYS ((api.serverState == "Stopped" and api.sseClientState == "Disconnected" and api.activeSseClients == 0) or api.serverState == "Running")
+  [AX-API-BOUNDS] ALWAYS (api.lastServedSeq >= 0 and api.retentionFloorSeq >= 0 and api.retentionFloorSeq <= api.lastServedSeq and api.activeSseClients >= 0 and api.maxSseClients >= 1 and api.activeSseClients <= api.maxSseClients and api.maxBodyBytes >= 1 and api.maxWorkers >= 1)
+
+rules:
+  [API_LIFE_START_BAD_WORKERS]   IF isStopped and opStart and reqMaxWorkers <= 0
+                                 WHEN ManageLifecycle
+                                 THEN SHALL reject request with API_INVALID_MAX_WORKERS
+
+  [API_LIFE_START_BAD_BODY]      IF isStopped and opStart and reqMaxWorkers > 0 and reqMaxBodyBytes <= 0
+                                 WHEN ManageLifecycle
+                                 THEN SHALL reject request with API_INVALID_MAX_BODY_BYTES
+
+  [API_LIFE_START_BAD_SSE]       IF isStopped and opStart and reqMaxWorkers > 0 and reqMaxBodyBytes > 0 and reqMaxSseClients <= 0
+                                 WHEN ManageLifecycle
+                                 THEN SHALL reject request with API_INVALID_MAX_SSE_CLIENTS
+
+  [API_LIFE_START_IDEMPOTENT]    WHILE isRunning and opStart
+                                 WHEN ManageLifecycle
+                                 SHALL succeed-empty
+                                 post:
+                                   api.serverState' = "Running"
+
+  [API_LIFE_STARTED]             WHILE isStopped and opStart and reqMaxWorkers > 0 and reqMaxBodyBytes > 0 and reqMaxSseClients > 0
+                                 WHEN ManageLifecycle
+                                 SHALL transition serverState -> Running
+                                 post:
+                                   api.serverState' = "Running"
+                                   api.maxWorkers' = reqMaxWorkers
+                                   api.maxBodyBytes' = reqMaxBodyBytes
+                                   api.maxSseClients' = reqMaxSseClients
+                                   api.sseClientState' = "Disconnected"
+                                   api.activeSseClients' = 0
+
+  [API_LIFE_STOP_IDEMPOTENT]     WHILE isStopped and opStop
+                                 WHEN ManageLifecycle
+                                 SHALL succeed-empty
+                                 post:
+                                   api.serverState' = "Stopped"
+                                   api.sseClientState' = "Disconnected"
+                                   api.activeSseClients' = 0
+
+  [API_LIFE_STOPPED]             WHILE isRunning and opStop
+                                 WHEN ManageLifecycle
+                                 SHALL transition serverState -> Stopped
+                                 post:
+                                   api.serverState' = "Stopped"
+                                   api.sseClientState' = "Disconnected"
+                                   api.activeSseClients' = 0
+
+  [API_LIFE_SYNC_STOPPED]        IF isStopped and (opSyncHealthy or opSyncLagging or opSyncHalted)
+                                 WHEN ManageLifecycle
+                                 THEN SHALL reject request with API_SERVER_STOPPED
+
+  [API_LIFE_SYNC_HEALTHY]        WHILE isRunning and opSyncHealthy
+                                 WHEN ManageLifecycle
+                                 SHALL transition projectionState -> Healthy
+                                 post:
+                                   api.serverState' = "Running"
+                                   api.projectionState' = "Healthy"
+
+  [API_LIFE_SYNC_LAGGING]        WHILE isRunning and opSyncLagging
+                                 WHEN ManageLifecycle
+                                 SHALL transition projectionState -> Lagging
+                                 post:
+                                   api.serverState' = "Running"
+                                   api.projectionState' = "Lagging"
+
+  [API_LIFE_SYNC_HALTED]         WHILE isRunning and opSyncHalted
+                                 WHEN ManageLifecycle
+                                 SHALL transition projectionState -> Halted
+                                 post:
+                                   api.serverState' = "Running"
+                                   api.projectionState' = "Halted"

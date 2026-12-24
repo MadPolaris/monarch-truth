@@ -1,0 +1,91 @@
+# @req: REQ-1.2, REQ-5.1, REQ-5.4
+# ReadSideApi.HandleReadQuery — 10 read-only REST endpoints (zero write routes 405), MonitorReadOnly token isolation, R-19 maxBodyBytes 413, mandatory timeline filter, entity identity & absence fail-closed checks.
+slice ReadSideApi.HandleReadQuery
+
+where:
+  isStopped      = api.serverState == "Stopped"                                                                                    as "server stopped"
+  isRunning      = api.serverState == "Running"                                                                                    as "server running"
+  isGet          = httpMethod == "GET"                                                                                             as "HTTP GET method"
+  bodyTooLarge   = requestBodyBytes > api.maxBodyBytes                                                                             as "request body exceeds parameterized maxBodyBytes (R-19)"
+  bodyNeg        = requestBodyBytes < 0                                                                                            as "negative request body size"
+  bodyOk         = requestBodyBytes >= 0 and requestBodyBytes <= api.maxBodyBytes                                                  as "request body within limit"
+  isReadToken    = tokenRole == "MonitorReadOnly"                                                                                  as "read-only monitor token"
+  isUnknownRoute = routeKind == "Unknown"                                                                                          as "unregistered HTTP route"
+  isTimeline     = routeKind == "Timeline"                                                                                         as "GET /monitor/timeline"
+  isEntityRoute  = routeKind == "WorkOrderById" or routeKind == "LotById" or routeKind == "LotBranches" or routeKind == "AreaById" as "parameterized entity lookup route"
+  isGlobalRoute  = routeKind == "Health" or routeKind == "Snapshot" or routeKind == "ControlPlane" or routeKind == "Violations"    as "collection/health read route"
+  pageValid      = pageLimit > 0                                                                                                   as "positive pagination limit"
+
+axioms:
+  [AX-API-STATE]  ALWAYS ((api.serverState == "Stopped" and api.sseClientState == "Disconnected" and api.activeSseClients == 0) or api.serverState == "Running")
+  [AX-API-BOUNDS] ALWAYS (api.lastServedSeq >= 0 and api.retentionFloorSeq >= 0 and api.retentionFloorSeq <= api.lastServedSeq and api.activeSseClients >= 0 and api.maxSseClients >= 1 and api.activeSseClients <= api.maxSseClients and api.maxBodyBytes >= 1 and api.maxWorkers >= 1)
+
+rules:
+  [API_QRY_SERVER_STOPPED]       IF isStopped
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with API_SERVER_STOPPED
+
+  [API_QRY_METHOD_NOT_ALLOWED]   IF isRunning and not isGet
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_METHOD_NOT_ALLOWED_405
+
+  [API_QRY_NEG_BODY]             IF isRunning and isGet and bodyNeg
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_BAD_REQUEST_400
+
+  [API_QRY_PAYLOAD_TOO_LARGE]    IF isRunning and isGet and bodyTooLarge
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_PAYLOAD_TOO_LARGE_413
+
+  [API_QRY_UNAUTHORIZED]         IF isRunning and isGet and bodyOk and not tokenValid
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_UNAUTHORIZED_401
+
+  [API_QRY_TOKEN_ISOLATION]      IF isRunning and isGet and bodyOk and tokenValid and not isReadToken
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_FORBIDDEN_TOKEN_ISOLATION_403
+
+  [API_QRY_ROUTE_NOT_FOUND]      IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isUnknownRoute
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_NOT_FOUND_404
+
+  [API_QRY_TIMELINE_NO_FILTER]   IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isTimeline and not timelineFilterPresent
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with TIMELINE_FILTER_REQUIRED_400
+
+  [API_QRY_ENTITY_ID_MISMATCH]   IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isEntityRoute and not identityMatches
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_IDENTITY_MISMATCH_400
+
+  [API_QRY_ENTITY_NOT_FOUND]     IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isEntityRoute and identityMatches and not targetEntryExists
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_ENTITY_NOT_FOUND_404
+
+  [API_QRY_GLOBAL_BAD_PAGE]      IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isGlobalRoute and not pageValid
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
+
+  [API_QRY_TIMELINE_BAD_PAGE]    IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isTimeline and timelineFilterPresent and not pageValid
+                                 WHEN HandleReadQuery
+                                 THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
+
+  [API_QRY_GLOBAL_OK]            WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isGlobalRoute and pageValid
+                                 WHEN HandleReadQuery
+                                 SHALL succeed-empty
+                                 post:
+                                   api.serverState' = "Running"
+                                   api.projectionState' = api.projectionState
+
+  [API_QRY_TIMELINE_OK]          WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isTimeline and timelineFilterPresent and pageValid
+                                 WHEN HandleReadQuery
+                                 SHALL succeed-empty
+                                 post:
+                                   api.serverState' = "Running"
+                                   api.projectionState' = api.projectionState
+
+  [API_QRY_ENTITY_OK]            WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isEntityRoute and identityMatches and targetEntryExists
+                                 WHEN HandleReadQuery
+                                 SHALL succeed-empty
+                                 post:
+                                   api.serverState' = "Running"
+                                   api.projectionState' = api.projectionState

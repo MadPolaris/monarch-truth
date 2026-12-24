@@ -1,0 +1,81 @@
+# @req: REQ-1.2, REQ-3.9, REQ-3.10, REQ-5.1
+# MonitorUi.SwitchMode — Page-level LIVE | REPLAY strict mutual exclusion (Must-Fix 2) and ReadOnly <-> Control separate authz mode switching (Missing-5).
+slice MonitorUi.SwitchMode
+
+where:
+  actReplay      = modeAction == "EnterReplay"               as "switch data source to REPLAY(atSeq)"
+  actLive        = modeAction == "EnterLive"                 as "switch data source to LIVE"
+  actControl     = modeAction == "EnableControl"             as "elevate page authz mode to Control"
+  actReadOnly    = modeAction == "ReturnReadOnly"            as "return page authz mode to ReadOnly"
+  isLive         = ui.dataSourceMode == "Live"               as "currently in LIVE mode"
+  isReplay       = ui.dataSourceMode == "Replay"             as "currently in REPLAY mode"
+  isHalted       = ui.connectionState == "ProjectionHalted"  as "projection halted fail-closed"
+  isControlAuthz = ui.authzMode == "Control"                 as "authz mode is Control"
+
+axioms:
+  [AX-UI-MODE-MUTEX] ALWAYS ((ui.dataSourceMode == "Live" and ui.liveBadgeVisible and not ui.replayBadgeVisible) or (ui.dataSourceMode == "Replay" and not ui.liveBadgeVisible and ui.replayBadgeVisible))
+  [AX-UI-CTRL-GATE]  ALWAYS ((ui.controlChannelEnabled and ui.dataSourceMode == "Live" and ui.authzMode == "Control" and ui.connectionState != "ProjectionHalted") or (not ui.controlChannelEnabled and (ui.dataSourceMode == "Replay" or ui.authzMode == "ReadOnly" or ui.connectionState == "ProjectionHalted")))
+  [AX-UI-BOUNDS]     ALWAYS (ui.conwipActiveWipItems == ui.inFlightItems + ui.uncertainHeldItems + ui.pendingBreakpointItems and ui.totalUnits == ui.availableUnits + ui.busyUnits and ui.inFlightItems >= 0 and ui.uncertainHeldItems >= 0 and ui.pendingBreakpointItems >= 0 and ui.availableUnits >= 0 and ui.busyUnits >= 0 and ui.replaySeq >= 0)
+
+rules:
+  [UI_MODE_BAD_REPLAY_SEQ]       IF actReplay and targetReplaySeq < 0
+                                 WHEN SwitchMode
+                                 THEN SHALL reject request with UI_INVALID_REPLAY_SEQ
+
+  [UI_MODE_ENTER_REPLAY]         WHILE actReplay and targetReplaySeq >= 0
+                                 WHEN SwitchMode
+                                 SHALL transition dataSourceMode -> Replay
+                                 post:
+                                   ui.dataSourceMode' = "Replay"
+                                   ui.liveBadgeVisible' = false
+                                   ui.replayBadgeVisible' = true
+                                   ui.controlChannelEnabled' = false
+                                   ui.replaySeq' = targetReplaySeq
+
+  [UI_MODE_ENTER_LIVE_CTRL]      WHILE actLive and isControlAuthz and not isHalted
+                                 WHEN SwitchMode
+                                 SHALL transition dataSourceMode -> Live
+                                 post:
+                                   ui.dataSourceMode' = "Live"
+                                   ui.liveBadgeVisible' = true
+                                   ui.replayBadgeVisible' = false
+                                   ui.controlChannelEnabled' = true
+
+  [UI_MODE_ENTER_LIVE_SAFE]      WHILE actLive and (not isControlAuthz or isHalted)
+                                 WHEN SwitchMode
+                                 SHALL transition dataSourceMode -> Live
+                                 post:
+                                   ui.dataSourceMode' = "Live"
+                                   ui.liveBadgeVisible' = true
+                                   ui.replayBadgeVisible' = false
+                                   ui.controlChannelEnabled' = false
+
+  [UI_MODE_CTRL_IN_REPLAY]       IF actControl and isReplay
+                                 WHEN SwitchMode
+                                 THEN SHALL reject request with UI_CONTROL_FORBIDDEN_IN_REPLAY
+
+  [UI_MODE_CTRL_WHEN_HALTED]     IF actControl and isLive and isHalted
+                                 WHEN SwitchMode
+                                 THEN SHALL reject request with UI_CONTROL_FORBIDDEN_WHEN_HALTED
+
+  [UI_MODE_CTRL_NO_TOKEN]        IF actControl and isLive and not isHalted and not controlTokenValid
+                                 WHEN SwitchMode
+                                 THEN SHALL reject request with UI_CONTROL_AUTHZ_REQUIRED
+
+  [UI_MODE_CTRL_WRONG_ROLE]      IF actControl and isLive and not isHalted and controlTokenValid and not controlTokenRoleMatches
+                                 WHEN SwitchMode
+                                 THEN SHALL reject request with UI_CONTROL_TOKEN_ROLE_MISMATCH
+
+  [UI_MODE_ENABLE_CONTROL]       WHILE actControl and isLive and not isHalted and controlTokenValid and controlTokenRoleMatches
+                                 WHEN SwitchMode
+                                 SHALL transition authzMode -> Control
+                                 post:
+                                   ui.authzMode' = "Control"
+                                   ui.controlChannelEnabled' = true
+
+  [UI_MODE_RETURN_READONLY]      WHILE actReadOnly
+                                 WHEN SwitchMode
+                                 SHALL transition authzMode -> ReadOnly
+                                 post:
+                                   ui.authzMode' = "ReadOnly"
+                                   ui.controlChannelEnabled' = false

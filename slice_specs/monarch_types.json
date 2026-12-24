@@ -1872,6 +1872,978 @@
         "BreakpointPolicyRemoved",
         "BreakpointWaitEscalated"
       ]
+    },
+    "ReadSideProjection": {
+      "role": "readside",
+      "aliases": [
+        "proj"
+      ],
+      "stateFields": {
+        "projectionPhase": {
+          "kind": "string",
+          "enumValues": [
+            "Running",
+            "Halted",
+            "Rebuilding"
+          ],
+          "persistence": "transient",
+          "resetValue": "Running"
+        },
+        "haltReason": {
+          "kind": "string",
+          "enumValues": [
+            "None",
+            "UnknownEventType",
+            "SequenceGap",
+            "InvariantViolation"
+          ],
+          "persistence": "transient",
+          "resetValue": "None"
+        },
+        "activeBlueGreenSlot": {
+          "kind": "string",
+          "enumValues": [
+            "Blue",
+            "Green"
+          ],
+          "persistence": "transient",
+          "resetValue": "Blue"
+        },
+        "rebuildShadowReady": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": false
+        },
+        "journalCursorCaughtUp": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": true
+        },
+        "lastGlobalSeq": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "lastAggregateSeq": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "violationCount": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woDispatchedItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woCompletedItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woFailedItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woUncertainItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woInFlightItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woPendingBreakpointItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woDispatchedAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woCompletedAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woFailedAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woUncertainAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woInFlightAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "woPendingBreakpointAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "conwipMaxInFlightItems": {
+          "kind": "int",
+          "min": 1,
+          "persistence": "transient",
+          "resetValue": 1
+        },
+        "areaAllocatedItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "areaQueuedItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "areaInFlightItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "areaMaxItems": {
+          "kind": "int",
+          "min": 1,
+          "persistence": "transient",
+          "resetValue": 1
+        },
+        "lotTotalItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "lotLiveBranchItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "lotTerminalBranchItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "lotTotalAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "lotLiveBranchAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "lotTerminalBranchAmountMinor": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "sideBranchCount": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "groupingLoadCount": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "timelineEntryCount": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        }
+      },
+      "liveness": {
+        "goal": "proj.projectionPhase == \"Running\" and proj.haltReason == \"None\" and not proj.rebuildShadowReady and proj.journalCursorCaughtUp",
+        "stateFields": [
+          "projectionPhase",
+          "haltReason",
+          "activeBlueGreenSlot",
+          "rebuildShadowReady",
+          "journalCursorCaughtUp"
+        ],
+        "maxSteps": 4
+      },
+      "companionDimensions": [
+        {
+          "name": "readside-projection-2d-conservation",
+          "commands": [
+            "IngestEnvelope",
+            "FoldReadTables",
+            "ValidateInvariants"
+          ],
+          "dimensions": {
+            "items": [
+              "woDispatchedItems",
+              "woCompletedItems",
+              "woFailedItems",
+              "woUncertainItems",
+              "woInFlightItems",
+              "woPendingBreakpointItems",
+              "lotTotalItems",
+              "lotLiveBranchItems",
+              "lotTerminalBranchItems",
+              "deltaItems"
+            ],
+            "amountMinor": [
+              "woDispatchedAmountMinor",
+              "woCompletedAmountMinor",
+              "woFailedAmountMinor",
+              "woUncertainAmountMinor",
+              "woInFlightAmountMinor",
+              "woPendingBreakpointAmountMinor",
+              "lotTotalAmountMinor",
+              "lotLiveBranchAmountMinor",
+              "lotTerminalBranchAmountMinor",
+              "deltaAmountMinor"
+            ]
+          }
+        }
+      ],
+      "commands": {
+        "IngestEnvelope": {
+          "params": {
+            "envelopeGlobalSeq": {
+              "kind": "int"
+            },
+            "envelopeAggregateSeq": {
+              "kind": "int"
+            },
+            "occurredAtMillis": {
+              "kind": "int"
+            },
+            "identityMatches": {
+              "kind": "bool"
+            },
+            "schemaSupported": {
+              "kind": "bool"
+            },
+            "eventTypeKnown": {
+              "kind": "bool"
+            },
+            "targetEntryExists": {
+              "kind": "bool"
+            },
+            "storedFlagMatches": {
+              "kind": "bool"
+            },
+            "countsTowardConservation": {
+              "kind": "bool"
+            },
+            "isGroupingLoad": {
+              "kind": "bool"
+            },
+            "deltaItems": {
+              "kind": "int"
+            },
+            "deltaAmountMinor": {
+              "kind": "int"
+            },
+            "moreJournalPending": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        },
+        "FoldReadTables": {
+          "params": {
+            "tableKind": {
+              "kind": "string",
+              "enumValues": [
+                "WorkOrderView",
+                "LotView",
+                "ControlPlaneView",
+                "EquipmentAreaView",
+                "SplitMergeEdge",
+                "GroupingLoad"
+              ]
+            },
+            "identityMatches": {
+              "kind": "bool"
+            },
+            "targetEntryExists": {
+              "kind": "bool"
+            },
+            "storedFlagMatches": {
+              "kind": "bool"
+            },
+            "countsTowardConservation": {
+              "kind": "bool"
+            },
+            "deltaItems": {
+              "kind": "int"
+            },
+            "deltaAmountMinor": {
+              "kind": "int"
+            },
+            "zeroItemProcessBatch": {
+              "kind": "bool"
+            },
+            "lotIdMutatedOnGrouping": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        },
+        "ValidateInvariants": {
+          "params": {
+            "feedbackAckReleasedCapacity": {
+              "kind": "bool"
+            },
+            "pbSumOrLotIdBroken": {
+              "kind": "bool"
+            },
+            "authGenIsolationBroken": {
+              "kind": "bool"
+            },
+            "multiHoldOrthogonalityBroken": {
+              "kind": "bool"
+            },
+            "decisionPointDefaultSucceeded": {
+              "kind": "bool"
+            },
+            "threeTimestampOrIdleBroken": {
+              "kind": "bool"
+            },
+            "activationOrTombstoneBroken": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        },
+        "RebuildBlueGreen": {
+          "params": {
+            "rebuildAction": {
+              "kind": "string",
+              "enumValues": [
+                "Start",
+                "MarkShadowReady",
+                "CommitSwap"
+              ]
+            },
+            "operatorPresent": {
+              "kind": "bool"
+            },
+            "reasonPresent": {
+              "kind": "bool"
+            },
+            "shadowVerified": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        },
+        "OnRecoveryCompleted": {
+          "params": {
+            "journalHasLag": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        }
+      },
+      "events": []
+    },
+    "ReadSideApi": {
+      "role": "readside",
+      "aliases": [
+        "api"
+      ],
+      "stateFields": {
+        "serverState": {
+          "kind": "string",
+          "enumValues": [
+            "Stopped",
+            "Running"
+          ],
+          "persistence": "transient",
+          "resetValue": "Stopped"
+        },
+        "projectionState": {
+          "kind": "string",
+          "enumValues": [
+            "Healthy",
+            "Lagging",
+            "Halted"
+          ],
+          "persistence": "transient",
+          "resetValue": "Healthy"
+        },
+        "sseClientState": {
+          "kind": "string",
+          "enumValues": [
+            "Disconnected",
+            "Streaming",
+            "SnapshotRequired",
+            "SlowFallback"
+          ],
+          "persistence": "transient",
+          "resetValue": "Disconnected"
+        },
+        "lastServedSeq": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "retentionFloorSeq": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "activeSseClients": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "maxSseClients": {
+          "kind": "int",
+          "min": 1,
+          "persistence": "transient",
+          "resetValue": 1
+        },
+        "maxBodyBytes": {
+          "kind": "int",
+          "min": 1,
+          "persistence": "transient",
+          "resetValue": 1
+        },
+        "maxWorkers": {
+          "kind": "int",
+          "min": 1,
+          "persistence": "transient",
+          "resetValue": 1
+        }
+      },
+      "liveness": {
+        "goal": "api.serverState == \"Running\" and api.projectionState == \"Healthy\" and api.sseClientState == \"Disconnected\"",
+        "stateFields": [
+          "serverState",
+          "projectionState",
+          "sseClientState"
+        ],
+        "maxSteps": 3
+      },
+      "commands": {
+        "ManageLifecycle": {
+          "params": {
+            "lifecycleOp": {
+              "kind": "string",
+              "enumValues": [
+                "Start",
+                "Stop",
+                "SyncHealthy",
+                "SyncLagging",
+                "SyncHalted"
+              ]
+            },
+            "reqMaxWorkers": {
+              "kind": "int"
+            },
+            "reqMaxBodyBytes": {
+              "kind": "int"
+            },
+            "reqMaxSseClients": {
+              "kind": "int"
+            }
+          },
+          "produces": []
+        },
+        "HandleReadQuery": {
+          "params": {
+            "httpMethod": {
+              "kind": "string",
+              "enumValues": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE"
+              ]
+            },
+            "routeKind": {
+              "kind": "string",
+              "enumValues": [
+                "Health",
+                "Snapshot",
+                "WorkOrderById",
+                "LotById",
+                "LotBranches",
+                "AreaById",
+                "ControlPlane",
+                "Timeline",
+                "Violations",
+                "Unknown"
+              ]
+            },
+            "requestBodyBytes": {
+              "kind": "int"
+            },
+            "tokenValid": {
+              "kind": "bool"
+            },
+            "tokenRole": {
+              "kind": "string",
+              "enumValues": [
+                "MonitorReadOnly",
+                "ControlPlaneOnly"
+              ]
+            },
+            "timelineFilterPresent": {
+              "kind": "bool"
+            },
+            "targetEntryExists": {
+              "kind": "bool"
+            },
+            "identityMatches": {
+              "kind": "bool"
+            },
+            "pageLimit": {
+              "kind": "int"
+            }
+          },
+          "produces": []
+        },
+        "HandleSseStream": {
+          "params": {
+            "sseOp": {
+              "kind": "string",
+              "enumValues": [
+                "Connect",
+                "DeliverPatch",
+                "Disconnect"
+              ]
+            },
+            "httpMethod": {
+              "kind": "string",
+              "enumValues": [
+                "GET",
+                "POST"
+              ]
+            },
+            "tokenValid": {
+              "kind": "bool"
+            },
+            "tokenRole": {
+              "kind": "string",
+              "enumValues": [
+                "MonitorReadOnly",
+                "ControlPlaneOnly"
+              ]
+            },
+            "lastSeenSeq": {
+              "kind": "int"
+            },
+            "clientQueueFull": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        },
+        "QueryEquipmentProgress": {
+          "params": {
+            "httpMethod": {
+              "kind": "string",
+              "enumValues": [
+                "GET",
+                "POST"
+              ]
+            },
+            "tokenValid": {
+              "kind": "bool"
+            },
+            "tokenRole": {
+              "kind": "string",
+              "enumValues": [
+                "MonitorReadOnly",
+                "ControlPlaneOnly"
+              ]
+            },
+            "equipmentIdMatches": {
+              "kind": "bool"
+            },
+            "targetEntryExists": {
+              "kind": "bool"
+            },
+            "fdcHighFreqRequested": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        }
+      },
+      "events": []
+    },
+    "MonitorUi": {
+      "role": "ui",
+      "aliases": [
+        "ui"
+      ],
+      "stateFields": {
+        "dataSourceMode": {
+          "kind": "string",
+          "enumValues": [
+            "Live",
+            "Replay"
+          ],
+          "persistence": "transient",
+          "resetValue": "Live"
+        },
+        "authzMode": {
+          "kind": "string",
+          "enumValues": [
+            "ReadOnly",
+            "Control"
+          ],
+          "persistence": "transient",
+          "resetValue": "ReadOnly"
+        },
+        "connectionState": {
+          "kind": "string",
+          "enumValues": [
+            "Connected",
+            "DegradedLag",
+            "Disconnected",
+            "SnapshotRequired",
+            "ProjectionHalted"
+          ],
+          "persistence": "transient",
+          "resetValue": "Connected"
+        },
+        "timelineAxisMode": {
+          "kind": "string",
+          "enumValues": [
+            "EventOrder",
+            "WallTime"
+          ],
+          "persistence": "transient",
+          "resetValue": "EventOrder"
+        },
+        "bandwidthEncoding": {
+          "kind": "string",
+          "enumValues": [
+            "Items",
+            "AmountMinor"
+          ],
+          "persistence": "transient",
+          "resetValue": "Items"
+        },
+        "escalationAlertLevel": {
+          "kind": "string",
+          "enumValues": [
+            "None",
+            "Remind15m",
+            "Escalated60m"
+          ],
+          "persistence": "transient",
+          "resetValue": "None"
+        },
+        "liveBadgeVisible": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": true
+        },
+        "replayBadgeVisible": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": false
+        },
+        "controlChannelEnabled": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": false
+        },
+        "conservationDeltaItems": {
+          "kind": "int",
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "conservationDeltaAmountMinor": {
+          "kind": "int",
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "conservationRedAlert": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": false
+        },
+        "conwipActiveWipItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "pendingBreakpointItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "inFlightItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "uncertainHeldItems": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "totalUnits": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "availableUnits": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "busyUnits": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        },
+        "replaySeq": {
+          "kind": "int",
+          "min": 0,
+          "persistence": "transient",
+          "resetValue": 0
+        }
+      },
+      "liveness": {
+        "goal": "ui.dataSourceMode == \"Live\" and ui.authzMode == \"ReadOnly\" and ui.connectionState == \"Connected\" and ui.liveBadgeVisible and not ui.replayBadgeVisible and not ui.controlChannelEnabled and ui.escalationAlertLevel == \"None\"",
+        "stateFields": [
+          "dataSourceMode",
+          "authzMode",
+          "connectionState",
+          "liveBadgeVisible",
+          "replayBadgeVisible",
+          "controlChannelEnabled",
+          "escalationAlertLevel"
+        ],
+        "maxSteps": 4
+      },
+      "companionDimensions": [
+        {
+          "name": "monitor-ui-2d-conservation-delta",
+          "commands": [
+            "ApplyProjectionPatch"
+          ],
+          "dimensions": {
+            "items": [
+              "conservationDeltaItems",
+              "patchDeltaItems"
+            ],
+            "amountMinor": [
+              "conservationDeltaAmountMinor",
+              "patchDeltaAmountMinor"
+            ]
+          }
+        }
+      ],
+      "commands": {
+        "SwitchMode": {
+          "params": {
+            "modeAction": {
+              "kind": "string",
+              "enumValues": [
+                "EnterReplay",
+                "EnterLive",
+                "EnableControl",
+                "ReturnReadOnly"
+              ]
+            },
+            "targetReplaySeq": {
+              "kind": "int"
+            },
+            "controlTokenValid": {
+              "kind": "bool"
+            },
+            "controlTokenRoleMatches": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        },
+        "SubmitControlAction": {
+          "params": {
+            "actionKind": {
+              "kind": "string",
+              "enumValues": [
+                "ReleaseBreakpoint",
+                "StepToNextOutcome",
+                "ApplyDisposition",
+                "UpsertBreakpointPolicy",
+                "InitiateRotation",
+                "ClearAnyHold",
+                "GlobalBreakpoint"
+              ]
+            },
+            "operatorPresent": {
+              "kind": "bool"
+            },
+            "reasonPresent": {
+              "kind": "bool"
+            },
+            "targetEntryExists": {
+              "kind": "bool"
+            },
+            "identityMatches": {
+              "kind": "bool"
+            },
+            "storedHoldIsBreakpoint": {
+              "kind": "bool"
+            }
+          },
+          "produces": []
+        },
+        "ApplyProjectionPatch": {
+          "params": {
+            "patchConnection": {
+              "kind": "string",
+              "enumValues": [
+                "Connected",
+                "DegradedLag",
+                "Disconnected",
+                "SnapshotRequired",
+                "ProjectionHalted"
+              ]
+            },
+            "patchSourceMatchesMode": {
+              "kind": "bool"
+            },
+            "zeroItemBatchPresent": {
+              "kind": "bool"
+            },
+            "historyTimestampSynthesized": {
+              "kind": "bool"
+            },
+            "autoReleaseAttempted": {
+              "kind": "bool"
+            },
+            "patchDeltaItems": {
+              "kind": "int"
+            },
+            "patchDeltaAmountMinor": {
+              "kind": "int"
+            },
+            "patchInFlightItems": {
+              "kind": "int"
+            },
+            "patchUncertainHeldItems": {
+              "kind": "int"
+            },
+            "patchPendingBreakpointItems": {
+              "kind": "int"
+            },
+            "patchActiveWipItems": {
+              "kind": "int"
+            },
+            "patchTotalUnits": {
+              "kind": "int"
+            },
+            "patchAvailableUnits": {
+              "kind": "int"
+            },
+            "patchBusyUnits": {
+              "kind": "int"
+            },
+            "patchEscalationLevel": {
+              "kind": "string",
+              "enumValues": [
+                "None",
+                "Remind15m",
+                "Escalated60m"
+              ]
+            }
+          },
+          "produces": []
+        },
+        "ConfigureSplitMergeDrawer": {
+          "params": {
+            "targetAxis": {
+              "kind": "string",
+              "enumValues": [
+                "EventOrder",
+                "WallTime"
+              ]
+            },
+            "targetEncoding": {
+              "kind": "string",
+              "enumValues": [
+                "Items",
+                "AmountMinor"
+              ]
+            },
+            "dualEncodingRequested": {
+              "kind": "bool"
+            },
+            "crossWoMergeEdgeRequested": {
+              "kind": "bool"
+            },
+            "targetEntryExists": {
+              "kind": "bool"
+            },
+            "lotIdMatches": {
+              "kind": "bool"
+            },
+            "branchCount": {
+              "kind": "int"
+            }
+          },
+          "produces": []
+        }
+      },
+      "events": []
     }
   }
 }

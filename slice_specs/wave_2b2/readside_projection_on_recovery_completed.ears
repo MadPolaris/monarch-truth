@@ -1,0 +1,49 @@
+# @req: REQ-1.2, REQ-3.6, REQ-3.8
+# ReadSideProjection.OnRecoveryCompleted — Process restart & SQLite WAL checkpoint recovery (Halted state preserved fail-closed; incomplete shadow rebuild discarded).
+slice ReadSideProjection.OnRecoveryCompleted
+
+where:
+  isRunning      = proj.projectionPhase == "Running"       as "recovered in Running phase"
+  isHalted       = proj.projectionPhase == "Halted"        as "recovered in Halted phase (must stay halted fail-closed)"
+  isRebuilding   = proj.projectionPhase == "Rebuilding"    as "recovered mid-rebuild (discard incomplete shadow DB)"
+
+axioms:
+  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
+  [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.areaMaxItems >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+
+rules:
+  [PROJ_REC_RUNNING_CAUGHT_UP]   WHILE isRunning and not journalHasLag
+                                 WHEN OnRecoveryCompleted
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = true
+
+  [PROJ_REC_RUNNING_LAGGING]     WHILE isRunning and journalHasLag
+                                 WHEN OnRecoveryCompleted
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_REC_HALTED_PRESERVED]    WHILE isHalted
+                                 WHEN OnRecoveryCompleted
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Halted"
+                                   proj.haltReason' = proj.haltReason
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_REC_DISCARD_SHADOW]      WHILE isRebuilding
+                                 WHEN OnRecoveryCompleted
+                                 SHALL transition projectionPhase -> Running
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.haltReason' = "None"
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false

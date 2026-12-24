@@ -1,0 +1,131 @@
+# @req: REQ-1.2, REQ-3.4, REQ-3.6, REQ-3.8, REQ-3.9, REQ-3.10, REQ-4.3, REQ-6.2, REQ-6.3
+# ReadSideProjection.FoldReadTables — Pure fold into 4 read tables (WorkOrderView/LotView/ControlPlaneView/EquipmentAreaView) + SplitMergeEdge/BranchView + TimelineView, enforcing Must-Fix 4 (BATCH QTY > 0) and I-4 (cross-WO GroupingLoad never mutates lotId).
+slice ReadSideProjection.FoldReadTables
+
+where:
+  isRunning      = proj.projectionPhase == "Running"       as "projection running"
+  isHalted       = proj.projectionPhase == "Halted"        as "projection halted"
+  isRebuilding   = proj.projectionPhase == "Rebuilding"    as "blue-green rebuild active"
+  idOk           = identityMatches                         as "event entity identity matches read-table key"
+  entryOk        = targetEntryExists                       as "target read-table row exists"
+  flagOk         = storedFlagMatches                       as "stored vs event flag consistent"
+  itemsNonNeg    = deltaItems >= 0                         as "deltaItems is non-negative"
+  amountNonNeg   = deltaAmountMinor >= 0                   as "deltaAmountMinor is non-negative"
+  isWoTable      = tableKind == "WorkOrderView"            as "target is WorkOrderView"
+  isLotTable     = tableKind == "LotView"                  as "target is LotView"
+  isCpTable      = tableKind == "ControlPlaneView"         as "target is ControlPlaneView"
+  isAreaTable    = tableKind == "EquipmentAreaView"        as "target is EquipmentAreaView"
+  isEdgeTable    = tableKind == "SplitMergeEdge"           as "target is SplitMergeEdge / BranchView"
+  isGrouping     = tableKind == "GroupingLoad"             as "target is cross-WO GroupingLoad edge"
+
+axioms:
+  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
+  [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.areaMaxItems >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
+
+rules:
+  [PROJ_FOLD_HALTED]             IF isHalted
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_HALTED
+
+  [PROJ_FOLD_REBUILDING]         IF isRebuilding
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_REBUILDING
+
+  [PROJ_FOLD_ID_MISMATCH]        IF isRunning and not idOk
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_ENTITY_IDENTITY_MISMATCH
+
+  [PROJ_FOLD_TARGET_MISSING]     IF isRunning and idOk and not entryOk
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_TARGET_ENTRY_NOT_FOUND
+
+  [PROJ_FOLD_FLAG_CONFLICT]      IF isRunning and idOk and entryOk and not flagOk
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_STORED_FLAG_CONFLICT
+
+  [PROJ_FOLD_NEG_ITEMS]          IF isRunning and idOk and entryOk and flagOk and not itemsNonNeg
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_NEGATIVE_ITEMS
+
+  [PROJ_FOLD_NEG_AMOUNT]         IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and not amountNonNeg
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_NEGATIVE_AMOUNT
+
+  [PROJ_FOLD_ZERO_ITEM_BATCH]    IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isLotTable and zeroItemProcessBatch
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_ZERO_ITEM_BATCH_FORBIDDEN
+
+  [PROJ_FOLD_GROUPING_MUT_LOT]   IF isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isGrouping and lotIdMutatedOnGrouping
+                                 WHEN FoldReadTables
+                                 THEN SHALL reject request with PROJECTION_GROUPING_LOT_ID_MUTATION
+
+  [PROJ_FOLD_WORK_ORDER_VIEW]    WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isWoTable
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.woDispatchedItems' = proj.woDispatchedItems + deltaItems
+                                   proj.woInFlightItems' = proj.woInFlightItems + deltaItems
+                                   proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor + deltaAmountMinor
+                                   proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor + deltaAmountMinor
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+
+  [PROJ_FOLD_LOT_VIEW]           WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isLotTable and not zeroItemProcessBatch
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.lotTotalItems' = proj.lotTotalItems + deltaItems
+                                   proj.lotLiveBranchItems' = proj.lotLiveBranchItems + deltaItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor + deltaAmountMinor
+                                   proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor + deltaAmountMinor
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+
+  [PROJ_FOLD_CONTROL_PLANE_VIEW] WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isCpTable
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+
+  [PROJ_FOLD_EQUIPMENT_AREA]     WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isAreaTable
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.areaAllocatedItems' = proj.areaAllocatedItems + deltaItems
+                                   proj.areaQueuedItems' = proj.areaQueuedItems + deltaItems
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+
+  [PROJ_FOLD_EDGE_CONSERVED]     WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isEdgeTable and countsTowardConservation
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.lotTotalItems' = proj.lotTotalItems + deltaItems
+                                   proj.lotLiveBranchItems' = proj.lotLiveBranchItems + deltaItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor + deltaAmountMinor
+                                   proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor + deltaAmountMinor
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+
+  [PROJ_FOLD_EDGE_SIDE_BRANCH]   WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isEdgeTable and not countsTowardConservation
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.sideBranchCount' = proj.sideBranchCount + 1
+                                   proj.lotTotalItems' = proj.lotTotalItems
+                                   proj.lotLiveBranchItems' = proj.lotLiveBranchItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor
+                                   proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+
+  [PROJ_FOLD_GROUPING_LOAD]      WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and isGrouping and not lotIdMutatedOnGrouping
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.groupingLoadCount' = proj.groupingLoadCount + 1
+                                   proj.lotTotalItems' = proj.lotTotalItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
