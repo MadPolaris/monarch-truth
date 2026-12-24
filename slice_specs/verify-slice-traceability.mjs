@@ -13,6 +13,7 @@
  *   node verify-slice-traceability.mjs --update-req-lock  # refresh REQ SHA-256 hashes in req_anchor.lock.json after intentional spec review
  */
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -300,6 +301,29 @@ function scanScalaSpecAnchors(earsByBasename, { specLock = false, tckScopes = []
         `${rel} is stale (tck=${hashMatch[1].slice(0, 12)} != ears=${earsInfo.sha256.slice(0, 12)}). Re-run truthsrc emit-tests --scala-mode contract-trait.`
       );
       continue;
+    }
+    if (fs.existsSync(path.join(MONARCH_KB, ".git"))) {
+      try {
+        const committedText = execFileSync(
+          "git",
+          ["-C", MONARCH_KB, "show", `HEAD:slice_specs/${earsInfo.rel}`],
+          { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
+        );
+        const committedSha = sha256Hex(committedText);
+        if (hashMatch[1] !== committedSha) {
+          fail(
+            "UNCOMMITTED_EARS_TCK",
+            `${rel} sourceSha256 (${hashMatch[1].slice(0, 12)}) does not match committed HEAD:slice_specs/${earsInfo.rel} (${committedSha.slice(0, 12)}). Commit EARS in knowledge_base/monarch BEFORE regenerating TCKs (R-16).`
+          );
+          continue;
+        }
+      } catch (err) {
+        fail(
+          "UNCOMMITTED_EARS_TCK",
+          `${rel} references slice_specs/${earsInfo.rel}, which is not committed in knowledge_base/monarch HEAD (R-16): ${String(err.message || err).split("\n")[0]}`
+        );
+        continue;
+      }
     }
     const baseClass = classMatch[1];
     const driverRe = new RegExp(`(?:final\\s+)?class\\s+[A-Za-z0-9_]+\\s+extends\\s+${baseClass}\\b`);
