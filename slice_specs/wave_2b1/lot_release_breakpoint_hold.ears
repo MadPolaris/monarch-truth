@@ -12,8 +12,10 @@ where:
   targetBp              = targetKind == "BreakpointId"                                          as "caller supplied a breakpoint holdId"
   hasBpHold             = lot.breakpointHoldsCount >= 1 and lot.activeHoldsCount >= lot.breakpointHoldsCount as "at least one active breakpoint hold"
   hasBizHold            = lot.activeHoldsCount > lot.breakpointHoldsCount                       as "orthogonal business hold still active"
-  validBp               = isActive and targetBp and hasBpHold                                   as "target hold is an existing active breakpoint hold"
-  exactPending          = releasedPendingItems == lot.pendingBreakpointItems                    as "released pending items matches exact parked conservation total"
+  validBp               = isActive and lotMatches and targetBp and hasBpHold                    as "target hold is an existing active breakpoint hold on matching lot"
+  exactPendingItems     = releasedPendingItems == lot.pendingBreakpointItems                    as "released pending items matches exact parked conservation total"
+  exactPendingAmount    = releasedPendingAmountMinor == lot.pendingBreakpointAmountMinor        as "released pending amountMinor matches exact parked conservation total"
+  exactPending          = exactPendingItems and exactPendingAmount                              as "released pending items and amountMinor both match exact parked conservation totals"
   clearsLastBp          = lot.breakpointHoldsCount == 1                                         as "releasing last breakpoint hold"
   clearsToNoneUnblocked = clearsLastBp and not hasBizHold and not lot.awaitingToken             as "clearing last breakpoint leaves zero holds and not awaitingToken"
   becomesRun            = clearsToNoneUnblocked and lot.tokenFresh                              as "clearing last breakpoint leaves lot fully runnable with fresh cached TTL token"
@@ -21,7 +23,7 @@ where:
   closesToTerminal      = lot.allItemsSettled and lot.waitingJoinCount == 0                     as "all items terminally settled with zero join waits; releasing final breakpoint closes lot"
 
 axioms:
-  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and lot.totalAmountMinor == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.completedAmountMinor == 0 and lot.failedAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and lot.totalAmountMinor == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.completedAmountMinor == 0 and lot.failedAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.completedItems + lot.failedItems == lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor == lot.totalAmountMinor) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems or lot.completedAmountMinor + lot.failedAmountMinor < lot.totalAmountMinor)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor == lot.totalAmountMinor))
   [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
   [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor + lot.uncertainAmountMinor + lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor <= lot.totalAmountMinor and (lot.inFlightItems > 0 or lot.inFlightAmountMinor == 0) and (lot.uncertainItems > 0 or lot.uncertainAmountMinor == 0) and (lot.pendingBreakpointItems > 0 or lot.pendingBreakpointAmountMinor == 0) and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or (lot.pendingBreakpointItems == 0 and lot.pendingBreakpointAmountMinor == 0)))
 
@@ -34,23 +36,35 @@ rules:
                                 WHEN ReleaseBreakpointHold
                                 THEN SHALL reject request with INVALID_STATE
 
-  [BP_REL_MISSING_HOLD]         IF isActive and targetUnknown
+  [BP_REL_LOT_MISMATCH]         IF isActive and not lotMatches
+                                WHEN ReleaseBreakpointHold
+                                THEN SHALL reject request with LOT_ID_MISMATCH
+
+  [BP_REL_MISSING_HOLD]         IF isActive and lotMatches and targetUnknown
                                 WHEN ReleaseBreakpointHold
                                 THEN SHALL reject request with BREAKPOINT_HOLD_NOT_FOUND
 
-  [BP_HOLD_NOT_FOUND]           IF isActive and targetBiz and hasBizHold
+  [BP_HOLD_NOT_FOUND]           IF isActive and lotMatches and targetBiz and hasBizHold
                                 WHEN ReleaseBreakpointHold
                                 THEN SHALL reject request with BREAKPOINT_HOLD_NOT_FOUND
 
-  [BP_REL_BIZ_ABSENT]           IF isActive and targetBiz and not hasBizHold
+  [BP_REL_BIZ_ABSENT]           IF isActive and lotMatches and targetBiz and not hasBizHold
                                 WHEN ReleaseBreakpointHold
                                 THEN SHALL reject request with BREAKPOINT_HOLD_NOT_FOUND
 
-  [BP_REL_NO_BP_ACTIVE]         IF isActive and targetBp and not hasBpHold
+  [BP_REL_NO_BP_ACTIVE]         IF isActive and lotMatches and targetBp and not hasBpHold
                                 WHEN ReleaseBreakpointHold
                                 THEN SHALL reject request with BREAKPOINT_HOLD_NOT_FOUND
 
-  [BP_INVALID_PENDING]          IF validBp and not exactPending
+  [BP_INVALID_PENDING]          IF validBp and not exactPendingItems
+                                WHEN ReleaseBreakpointHold
+                                THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_NEG_PENDING_AMT]          IF validBp and exactPendingItems and releasedPendingAmountMinor < 0
+                                WHEN ReleaseBreakpointHold
+                                THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_INVALID_PENDING_AMT]      IF validBp and exactPendingItems and releasedPendingAmountMinor >= 0 and not exactPendingAmount
                                 WHEN ReleaseBreakpointHold
                                 THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
 

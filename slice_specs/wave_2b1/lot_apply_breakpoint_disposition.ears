@@ -20,16 +20,19 @@ where:
   becomesRunnable       = clearsToNoneUnblocked and lot.tokenFresh                            as "removing this breakpoint hold leaves lot fully runnable with fresh cached TTL token"
   primaryConservation   = countsTowardConservation                                            as "primary branch counts toward conservation (Fork side branch is false)"
   terminalDecision      = isTerminalOutcome                                                   as "route decision is terminal exit"
-  readyPrimary          = validHold and pendingItems > 0 and primaryConservation and outcomeConserved and pendingItems <= lot.pendingBreakpointItems as "valid primary-branch disposition"
-  readySide             = validHold and pendingItems > 0 and not primaryConservation and outcomeConserved as "valid Fork side-branch disposition"
-  primaryNowSettled     = lot.inFlightItems == 0 and lot.uncertainItems == 0 and lot.pendingBreakpointItems == pendingItems and lot.completedItems + lot.failedItems + pendingItems == lot.totalItems as "terminal primary disposition settles exact conservation total across all lot items"
+  validPrimaryAmt       = pendingAmountMinor >= 0 and pendingAmountMinor <= lot.pendingBreakpointAmountMinor and not (lot.pendingBreakpointItems == pendingItems and pendingAmountMinor < lot.pendingBreakpointAmountMinor) as "primary-branch amountMinor non-negative, within pendingBreakpointAmountMinor, and drains cleanly"
+  validSideAmt          = pendingAmountMinor >= 0                                             as "Fork side-branch amountMinor non-negative"
+  readyCommon           = entryMatchesParked and outcomeConserved and sliceRefsValid and routeResolved and withinEnvelopeBudget as "entry match, conservation, slice refs, route, and envelope budget hold"
+  readyPrimary          = validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and validPrimaryAmt and readyCommon as "valid primary-branch 2D disposition"
+  readySide             = validHold and pendingItems > 0 and not primaryConservation and validSideAmt and readyCommon as "valid Fork side-branch 2D disposition"
+  primaryNowSettled     = lot.inFlightItems == 0 and lot.uncertainItems == 0 and lot.pendingBreakpointItems == pendingItems and lot.completedItems + lot.failedItems + pendingItems == lot.totalItems and lot.inFlightAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.pendingBreakpointAmountMinor == pendingAmountMinor and lot.completedAmountMinor + lot.failedAmountMinor + pendingAmountMinor == lot.totalAmountMinor as "terminal primary disposition settles exact 2D conservation total across all lot items and amountMinor"
   exactFinalClosed      = primaryNowSettled and lot.waitingJoinCount == 0                     as "terminal primary disposition closes exact lot conservation total with zero join waits"
   sideClosesToTerminal  = lot.allItemsSettled and lot.waitingJoinCount == 0                   as "all primary items already terminally settled with zero join waits; side terminal disposition closes lot"
 
 axioms:
-  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and lot.totalAmountMinor == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.completedAmountMinor == 0 and lot.failedAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.completedItems + lot.failedItems == lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor == lot.totalAmountMinor) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems or lot.completedAmountMinor + lot.failedAmountMinor < lot.totalAmountMinor)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor == lot.totalAmountMinor))
   [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
-  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or lot.pendingBreakpointItems == 0))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor + lot.uncertainAmountMinor + lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor <= lot.totalAmountMinor and (lot.inFlightItems > 0 or lot.inFlightAmountMinor == 0) and (lot.uncertainItems > 0 or lot.uncertainAmountMinor == 0) and (lot.pendingBreakpointItems > 0 or lot.pendingBreakpointAmountMinor == 0) and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or (lot.pendingBreakpointItems == 0 and lot.pendingBreakpointAmountMinor == 0)))
 
 rules:
   [BP_DISP_UNINIT]                     IF isUninit
@@ -60,13 +63,61 @@ rules:
                                        WHEN ApplyBreakpointDisposition
                                        THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
 
-  [BP_DISP_BROKEN_CONS]                IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and not outcomeConserved
+  [BP_DISP_NEG_AMOUNT]                 IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and pendingAmountMinor < 0
                                        WHEN ApplyBreakpointDisposition
                                        THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
 
-  [BP_DISP_BROKEN_CONS_SIDE]           IF validHold and pendingItems > 0 and not primaryConservation and not outcomeConserved
+  [BP_DISP_NEG_AMOUNT_SIDE]            IF validHold and pendingItems > 0 and not primaryConservation and pendingAmountMinor < 0
                                        WHEN ApplyBreakpointDisposition
                                        THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_OVER_PENDING_AMT]           IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and pendingAmountMinor > lot.pendingBreakpointAmountMinor
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_REMAINING_AMT_DRIFT]        IF validHold and pendingItems > 0 and primaryConservation and pendingItems == lot.pendingBreakpointItems and pendingAmountMinor >= 0 and pendingAmountMinor < lot.pendingBreakpointAmountMinor
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_ENTRY_MISMATCH]             IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and validPrimaryAmt and not entryMatchesParked
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_ENTRY_MISMATCH_SIDE]        IF validHold and pendingItems > 0 and not primaryConservation and validSideAmt and not entryMatchesParked
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_BROKEN_CONS]                IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and validPrimaryAmt and entryMatchesParked and not outcomeConserved
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_BROKEN_CONS_SIDE]           IF validHold and pendingItems > 0 and not primaryConservation and validSideAmt and entryMatchesParked and not outcomeConserved
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_SLICE_INVALID]              IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and validPrimaryAmt and entryMatchesParked and outcomeConserved and not sliceRefsValid
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with SLICE_NOT_AVAILABLE
+
+  [BP_DISP_SLICE_INVALID_SIDE]         IF validHold and pendingItems > 0 and not primaryConservation and validSideAmt and entryMatchesParked and outcomeConserved and not sliceRefsValid
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with SLICE_NOT_AVAILABLE
+
+  [BP_DISP_ROUTE_NO_EDGE]              IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and validPrimaryAmt and entryMatchesParked and outcomeConserved and sliceRefsValid and not routeResolved
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with ROUTE_NO_EDGE
+
+  [BP_DISP_ROUTE_NO_EDGE_SIDE]         IF validHold and pendingItems > 0 and not primaryConservation and validSideAmt and entryMatchesParked and outcomeConserved and sliceRefsValid and not routeResolved
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with ROUTE_NO_EDGE
+
+  [BP_DISP_ENVELOPE_EXCEEDED]          IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and validPrimaryAmt and entryMatchesParked and outcomeConserved and sliceRefsValid and routeResolved and not withinEnvelopeBudget
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with ENVELOPE_BUDGET_EXCEEDED
+
+  [BP_DISP_ENVELOPE_EXCEEDED_SIDE]     IF validHold and pendingItems > 0 and not primaryConservation and validSideAmt and entryMatchesParked and outcomeConserved and sliceRefsValid and routeResolved and not withinEnvelopeBudget
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with ENVELOPE_BUDGET_EXCEEDED
 
   [BP_DISP_TERM_CLOSE]                 WHILE readyPrimary and terminalDecision and clearsToNoneUnblocked and exactFinalClosed
                                        WHEN ApplyBreakpointDisposition
@@ -78,8 +129,11 @@ rules:
                                          lot.holdKind' = "None"
                                          lot.tokenFresh' = false
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.activeBranchCount' = 0
                                          lot.waitingJoinCount' = 0
                                          lot.stepToNextOutcomeArmed' = false
@@ -98,8 +152,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = true
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -112,8 +169,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = false
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -126,8 +186,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems - pendingItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor - pendingAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = false
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -140,8 +203,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor - pendingAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = false
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -154,8 +220,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = true
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -168,8 +237,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor - pendingAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = false
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -182,8 +254,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "Business"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = true
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -196,8 +271,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "Business"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor - pendingAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = false
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -210,8 +288,11 @@ rules:
                                          lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
                                          lot.holdKind' = "Breakpoint"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = true
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -224,8 +305,11 @@ rules:
                                          lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
                                          lot.holdKind' = "Breakpoint"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor - pendingAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = false
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -238,8 +322,11 @@ rules:
                                          lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
                                          lot.holdKind' = "Both"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = true
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -252,8 +339,11 @@ rules:
                                          lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
                                          lot.holdKind' = "Both"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor - pendingAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor + pendingAmountMinor
                                          lot.allItemsSettled' = false
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -267,7 +357,9 @@ rules:
                                          lot.holdKind' = "None"
                                          lot.tokenFresh' = false
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.activeBranchCount' = 0
                                          lot.waitingJoinCount' = 0
                                          lot.stepToNextOutcomeArmed' = false
@@ -276,6 +368,7 @@ rules:
                                          lot.decisionTimedOut' = false
                                          lot.allItemsSettled' = true
                                          lot.failedItems' = lot.failedItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_TERM_SIDE]                  WHILE readySide and terminalDecision and becomesRunnable and not sideClosesToTerminal and lot.pendingBreakpointItems == 0
@@ -287,8 +380,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor
                                          lot.allItemsSettled' = lot.allItemsSettled
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -301,8 +397,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor
                                          lot.failedItems' = lot.failedItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor
                                          lot.allItemsSettled' = lot.allItemsSettled
                                          lot.historyVisitCount' = lot.historyVisitCount
 
@@ -315,8 +414,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_TERM_SIDE_AWAIT]            WHILE readySide and terminalDecision and clearsLastBp and not hasBizHold and lot.awaitingToken
@@ -328,8 +430,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_TERM_SIDE_BIZ]              WHILE readySide and terminalDecision and clearsLastBp and hasBizHold
@@ -341,8 +446,11 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "Business"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_TERM_SIDE_BP]               WHILE readySide and terminalDecision and not clearsLastBp and not hasBizHold
@@ -354,8 +462,11 @@ rules:
                                          lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
                                          lot.holdKind' = "Breakpoint"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_TERM_SIDE_BOTH]             WHILE readySide and terminalDecision and not clearsLastBp and hasBizHold
@@ -367,8 +478,11 @@ rules:
                                          lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
                                          lot.holdKind' = "Both"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.failedItems' = lot.failedItems
+                                         lot.failedAmountMinor' = lot.failedAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_HOP_DEFERRED_EXPIRED]       WHILE (readyPrimary or readySide) and not terminalDecision and clearsToNoneUnblocked and not lot.tokenFresh
@@ -380,7 +494,9 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_HOP_DEFERRED]               WHILE (readyPrimary or readySide) and not terminalDecision and clearsLastBp and not hasBizHold and lot.awaitingToken
@@ -392,7 +508,9 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_HOP_DEFERRED_BIZ]           WHILE (readyPrimary or readySide) and not terminalDecision and clearsLastBp and hasBizHold
@@ -404,7 +522,9 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "Business"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_HOP_DEFERRED_BP]            WHILE (readyPrimary or readySide) and not terminalDecision and not clearsLastBp and not hasBizHold
@@ -416,7 +536,9 @@ rules:
                                          lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
                                          lot.holdKind' = "Breakpoint"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_HOP_DEFERRED_BOTH]          WHILE (readyPrimary or readySide) and not terminalDecision and not clearsLastBp and hasBizHold
@@ -428,7 +550,9 @@ rules:
                                          lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
                                          lot.holdKind' = "Both"
                                          lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.pendingBreakpointAmountMinor' = lot.pendingBreakpointAmountMinor
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_HOP_RELEASED]               WHILE readyPrimary and not terminalDecision and becomesRunnable and pendingItems == lot.pendingBreakpointItems
@@ -440,7 +564,9 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems + pendingItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor + pendingAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_HOP_RELEASED_DRAIN]         WHILE readyPrimary and not terminalDecision and becomesRunnable and pendingItems < lot.pendingBreakpointItems
@@ -452,7 +578,9 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_SIDE_RELEASED]              WHILE readySide and not terminalDecision and becomesRunnable and lot.pendingBreakpointItems == 0
@@ -464,7 +592,9 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount
 
   [BP_DISP_SIDE_RELEASED_DRAIN]        WHILE readySide and not terminalDecision and becomesRunnable and lot.pendingBreakpointItems > 0
@@ -476,5 +606,7 @@ rules:
                                          lot.breakpointHoldsCount' = 0
                                          lot.holdKind' = "None"
                                          lot.pendingBreakpointItems' = 0
+                                         lot.pendingBreakpointAmountMinor' = 0
                                          lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                         lot.inFlightAmountMinor' = lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor
                                          lot.historyVisitCount' = lot.historyVisitCount

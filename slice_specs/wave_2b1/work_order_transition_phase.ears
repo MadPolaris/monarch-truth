@@ -12,10 +12,13 @@ where:
   toHeld         = targetPhase == "Held"                as "requested transition to Held"
   toTerminal     = targetPhase == "Terminal"            as "requested transition to Terminal"
   toInvalid      = targetPhase == "Invalid"             as "invalid target phase"
-  wipDrained     = wo.activeWipItems == 0               as "no active WIP remaining before terminal transition"
+  itemsDrained   = wo.activeWipItems == 0               as "no active WIP items remaining"
+  bytesDrained   = wo.activeWipBytes == 0               as "no active WIP bytes remaining"
+  amountDrained  = wo.inFlightAmountMinor == 0 and wo.uncertainHeldAmountMinor == 0 and wo.pendingBreakpointAmountMinor == 0 as "no active WIP amount remaining"
+  wipDrained     = itemsDrained and bytesDrained and amountDrained as "all active WIP items, bytes, and amount buckets drained before terminal transition"
 
 axioms:
-  [AX-WO-PHASE-SYNC] ALWAYS ((wo.phase == "Uninitialized" and not wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0) or ((wo.phase == "Active" or wo.phase == "Held") and wo.recordExists and not wo.tombstoned and not wo.tombstoneTimerActive) or (wo.phase == "Terminal" and wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and wo.activeWipItems == 0) or (wo.phase == "Tombstoned" and not wo.recordExists and wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0))
+  [AX-WO-PHASE-SYNC] ALWAYS ((wo.phase == "Uninitialized" and not wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0 and wo.activeWipBytes == 0 and wo.inFlightAmountMinor == 0 and wo.uncertainHeldAmountMinor == 0 and wo.pendingBreakpointAmountMinor == 0) or ((wo.phase == "Active" or wo.phase == "Held") and wo.recordExists and not wo.tombstoned and not wo.tombstoneTimerActive) or (wo.phase == "Terminal" and wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and wo.activeWipItems == 0 and wo.activeWipBytes == 0 and wo.inFlightAmountMinor == 0 and wo.uncertainHeldAmountMinor == 0 and wo.pendingBreakpointAmountMinor == 0) or (wo.phase == "Tombstoned" and not wo.recordExists and wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0 and wo.activeWipBytes == 0 and wo.inFlightAmountMinor == 0 and wo.uncertainHeldAmountMinor == 0 and wo.pendingBreakpointAmountMinor == 0))
   [AX-WO-CONWIP]     ALWAYS (wo.activeWipItems == wo.inFlightItems + wo.uncertainHeldItems + wo.pendingBreakpointItems and wo.maxInFlightItems >= 1 and wo.activeWipItems <= wo.maxInFlightItems)
 
 rules:
@@ -39,13 +42,29 @@ rules:
                              WHEN TransitionPhase
                              THEN SHALL reject request with INVALID_STATE
 
-  [WO_PHASE_WIP_NONZERO_ACT] IF isActive and toTerminal and not wipDrained
-                             WHEN TransitionPhase
-                             THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
+  [WO_PHASE_WIP_NONZERO_ACT]   IF isActive and toTerminal and not itemsDrained
+                               WHEN TransitionPhase
+                               THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
 
-  [WO_PHASE_WIP_NONZERO_HLD] IF isHeld and toTerminal and not wipDrained
-                             WHEN TransitionPhase
-                             THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
+  [WO_PHASE_WIP_NONZERO_HLD]   IF isHeld and toTerminal and not itemsDrained
+                               WHEN TransitionPhase
+                               THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
+
+  [WO_PHASE_BYTES_NONZERO_ACT] IF isActive and toTerminal and itemsDrained and not bytesDrained
+                               WHEN TransitionPhase
+                               THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
+
+  [WO_PHASE_BYTES_NONZERO_HLD] IF isHeld and toTerminal and itemsDrained and not bytesDrained
+                               WHEN TransitionPhase
+                               THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
+
+  [WO_PHASE_AMT_NONZERO_ACT]   IF isActive and toTerminal and itemsDrained and bytesDrained and wo.inFlightAmountMinor + wo.uncertainHeldAmountMinor + wo.pendingBreakpointAmountMinor > 0
+                               WHEN TransitionPhase
+                               THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
+
+  [WO_PHASE_AMT_NONZERO_HLD]   IF isHeld and toTerminal and itemsDrained and bytesDrained and wo.inFlightAmountMinor + wo.uncertainHeldAmountMinor + wo.pendingBreakpointAmountMinor > 0
+                               WHEN TransitionPhase
+                               THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
 
   [WO_PHASE_IDEMPOTENT_ACT]  WHILE isActive and toActive
                              WHEN TransitionPhase
