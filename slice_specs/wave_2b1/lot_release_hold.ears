@@ -1,0 +1,152 @@
+# @req: REQ-3.8, REQ-3.9, REQ-4.3
+# Atomic multi-event P0 lock: LOT_REL_TO_NONE_DRAIN MUST persist Effect.persist(Vector(LotHoldReleased, BreakpointDispatchReleased, ProcessBatchDispatched)).
+slice Lot.ReleaseHold
+
+where:
+  isUninit              = lot.lotPhase == "Uninitialized"                                             as "lot not initialized"
+  isTerminal            = lot.lotPhase == "Terminal"                                                  as "lot already terminal"
+  isActive              = lot.lotPhase == "Active"                                                    as "lot active"
+  targetUnknown         = targetKind == "UnknownId"                                                   as "caller supplied an unknown holdId"
+  targetBiz             = targetKind == "BusinessId"                                                  as "caller supplied a business holdId"
+  targetBp              = targetKind == "BreakpointId"                                                as "caller supplied a breakpoint holdId"
+  hasBizHold            = lot.activeHoldsCount > lot.breakpointHoldsCount                             as "at least one non-breakpoint business hold exists"
+  hasBpHold             = lot.breakpointHoldsCount > 0                                                as "at least one breakpoint hold exists"
+  validBizRelease       = isActive and lotMatches and targetBiz and hasBizHold                        as "valid existing business hold release on matching lot"
+  clearsLastBiz         = lot.activeHoldsCount - lot.breakpointHoldsCount == 1                        as "releasing the last remaining business hold"
+  clearsToNoneUnblocked = clearsLastBiz and not hasBpHold and not lot.awaitingToken                   as "releasing last business hold leaves zero holds and not awaitingToken"
+  becomesRunnable       = clearsToNoneUnblocked and lot.tokenFresh                                    as "lot becomes orthogonally runnable with fresh cached TTL token"
+  hasPendingDrain       = lot.pendingBreakpointItems > 0                                              as "deferred pending breakpoint dispatches ready to drain"
+  closesToTerminal      = lot.allItemsSettled and lot.waitingJoinCount == 0                           as "all items terminally settled with zero join waits; releasing final blocker closes lot"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and lot.totalAmountMinor == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.completedAmountMinor == 0 and lot.failedAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor + lot.uncertainAmountMinor + lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor <= lot.totalAmountMinor and (lot.inFlightItems > 0 or lot.inFlightAmountMinor == 0) and (lot.uncertainItems > 0 or lot.uncertainAmountMinor == 0) and (lot.pendingBreakpointItems > 0 or lot.pendingBreakpointAmountMinor == 0) and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or (lot.pendingBreakpointItems == 0 and lot.pendingBreakpointAmountMinor == 0)))
+
+rules:
+  [LOT_REL_UNINIT]          IF isUninit
+                            WHEN ReleaseHold
+                            THEN SHALL reject request with LOT_NOT_FOUND
+
+  [LOT_REL_TERMINAL]        IF isTerminal
+                            WHEN ReleaseHold
+                            THEN SHALL reject request with INVALID_STATE
+
+  [LOT_REL_LOT_MISMATCH]    IF isActive and not lotMatches
+                            WHEN ReleaseHold
+                            THEN SHALL reject request with LOT_ID_MISMATCH
+
+  [LOT_REL_NOT_FOUND]       IF isActive and lotMatches and targetUnknown
+                            WHEN ReleaseHold
+                            THEN SHALL reject request with LOT_HOLD_NOT_FOUND
+
+  [LOT_REL_NO_BIZ_HOLD]     IF isActive and lotMatches and targetBiz and not hasBizHold
+                            WHEN ReleaseHold
+                            THEN SHALL reject request with LOT_HOLD_NOT_FOUND
+
+  [LOT_REL_NO_BP_HOLD]      IF isActive and lotMatches and targetBp and not hasBpHold
+                            WHEN ReleaseHold
+                            THEN SHALL reject request with LOT_HOLD_NOT_FOUND
+
+  [LOT_REL_IS_BREAKPOINT]   IF isActive and lotMatches and targetBp and hasBpHold
+                            WHEN ReleaseHold
+                            THEN SHALL reject request with BREAKPOINT_HOLD_RELEASE_REQUIRED
+
+  [LOT_REL_TO_NONE_DRAIN]   WHILE validBizRelease and becomesRunnable and hasPendingDrain
+                            WHEN ReleaseHold
+                            SHALL emit BreakpointDispatchReleased
+                            post:
+                              lot.lotPhase' = "Active"
+                              lot.activeHoldsCount' = 0
+                              lot.breakpointHoldsCount' = 0
+                              lot.holdKind' = "None"
+                              lot.pendingBreakpointItems' = 0
+                              lot.pendingBreakpointAmountMinor' = 0
+                              lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                              lot.inFlightAmountMinor' = lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor
+                              lot.decisionTimedOut' = false
+
+  [LOT_REL_TO_TERM_CLOSE]   WHILE validBizRelease and clearsToNoneUnblocked and not hasPendingDrain and closesToTerminal
+                            WHEN ReleaseHold
+                            SHALL emit LotHoldReleased
+                            post:
+                              lot.lotPhase' = "Terminal"
+                              lot.activeHoldsCount' = 0
+                              lot.breakpointHoldsCount' = 0
+                              lot.holdKind' = "None"
+                              lot.tokenFresh' = false
+                              lot.pendingBreakpointItems' = 0
+                              lot.pendingBreakpointAmountMinor' = 0
+                              lot.activeBranchCount' = 0
+                              lot.waitingJoinCount' = 0
+                              lot.stepToNextOutcomeArmed' = false
+                              lot.decisionPending' = false
+                              lot.decisionTimerActive' = false
+                              lot.decisionTimedOut' = false
+                              lot.allItemsSettled' = true
+
+  [LOT_REL_TO_NONE_CLEAN]   WHILE validBizRelease and becomesRunnable and not hasPendingDrain and not closesToTerminal
+                            WHEN ReleaseHold
+                            SHALL emit LotHoldReleased
+                            post:
+                              lot.lotPhase' = "Active"
+                              lot.activeHoldsCount' = 0
+                              lot.breakpointHoldsCount' = 0
+                              lot.holdKind' = "None"
+                              lot.pendingBreakpointItems' = 0
+                              lot.decisionTimedOut' = false
+
+  [LOT_REL_TO_NONE_EXPIRED] WHILE validBizRelease and clearsToNoneUnblocked and not lot.tokenFresh and not (not hasPendingDrain and closesToTerminal)
+                            WHEN ReleaseHold
+                            SHALL emit LotHoldReleased
+                            post:
+                              lot.lotPhase' = "Active"
+                              lot.activeHoldsCount' = 0
+                              lot.breakpointHoldsCount' = 0
+                              lot.holdKind' = "None"
+                              lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                              lot.decisionTimedOut' = false
+
+  [LOT_REL_TO_NONE_AWAIT]   WHILE validBizRelease and clearsLastBiz and not hasBpHold and lot.awaitingToken
+                            WHEN ReleaseHold
+                            SHALL emit LotHoldReleased
+                            post:
+                              lot.lotPhase' = "Active"
+                              lot.activeHoldsCount' = 0
+                              lot.breakpointHoldsCount' = 0
+                              lot.holdKind' = "None"
+                              lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                              lot.decisionTimedOut' = false
+
+  [LOT_REL_TO_BP_ONLY]      WHILE validBizRelease and clearsLastBiz and hasBpHold
+                            WHEN ReleaseHold
+                            SHALL emit LotHoldReleased
+                            post:
+                              lot.lotPhase' = "Active"
+                              lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                              lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                              lot.holdKind' = "Breakpoint"
+                              lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                              lot.decisionTimedOut' = false
+
+  [LOT_REL_KEEP_BIZ]        WHILE validBizRelease and not clearsLastBiz and not hasBpHold
+                            WHEN ReleaseHold
+                            SHALL emit LotHoldReleased
+                            post:
+                              lot.lotPhase' = "Active"
+                              lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                              lot.breakpointHoldsCount' = 0
+                              lot.holdKind' = "Business"
+                              lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                              lot.decisionTimedOut' = lot.decisionTimedOut
+
+  [LOT_REL_KEEP_BOTH]       WHILE validBizRelease and not clearsLastBiz and hasBpHold
+                            WHEN ReleaseHold
+                            SHALL emit LotHoldReleased
+                            post:
+                              lot.lotPhase' = "Active"
+                              lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                              lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                              lot.holdKind' = "Both"
+                              lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                              lot.decisionTimedOut' = lot.decisionTimedOut

@@ -1,0 +1,53 @@
+# @req: REQ-4.3, REQ-6.2
+slice EquipmentHost.ReportMaterialDeparted
+
+where:
+  eqMatches      = equipmentMatches                                       as "event equipmentId matches host"
+  replayDone     = alreadyApplied                                         as "(eabId, taskRunEpoch) already departed"
+  awaitingUnload = host.occupancy == "StoppedAwaitingUnload"              as "occupancy is StoppedAwaitingUnload"
+  staleEpoch     = evEpoch < host.taskRunEpoch or (awaitingUnload and evEpoch != host.taskRunEpoch) as "event epoch stale or mismatched"
+  phaseAndBatch  = awaitingUnload and batchMatches and evEpoch == host.taskRunEpoch                 as "valid departure phase, batch, and epoch"
+  timeMonotonic  = departedAtMillis >= host.enteredAtMillis               as "provenance anchor departedAtMillis >= enteredAtMillis"
+
+axioms:
+  [AX-EH-DEP-1] ALWAYS (host.execState == "Idle" or host.occupancy == "Occupied")
+
+rules:
+  [DEP_EQ_MISMATCH]  IF not eqMatches
+                     WHEN ReportMaterialDeparted
+                     THEN SHALL reject request with INVALID_OCCUPANCY_TRANSITION
+
+  [DEP_IDEMPOTENT]   WHILE eqMatches and replayDone
+                     WHEN ReportMaterialDeparted
+                     SHALL succeed-empty
+                     post:
+                       host.occupancy' = host.occupancy
+                       host.epochValid' = host.epochValid
+
+  [DEP_STALE_EPOCH]  IF eqMatches and not replayDone and staleEpoch
+                     WHEN ReportMaterialDeparted
+                     THEN SHALL reject request with STALE_TASK_RUN_EPOCH
+
+  [DEP_BAD_PHASE]    IF eqMatches and not replayDone and not staleEpoch and not phaseAndBatch
+                     WHEN ReportMaterialDeparted
+                     THEN SHALL reject request with INVALID_OCCUPANCY_TRANSITION
+
+  [DEP_BAD_TIME]     IF eqMatches and not replayDone and not staleEpoch and phaseAndBatch and not timeMonotonic
+                     WHEN ReportMaterialDeparted
+                     THEN SHALL reject request with HOST_INVALID_PROVENANCE_TIMESTAMP
+
+  [DEP_TO_POSTCOND]  WHILE eqMatches and not replayDone and phaseAndBatch and timeMonotonic and needsPostConditioning
+                     WHEN ReportMaterialDeparted
+                     SHALL emit MaterialDepartedRecorded
+                     post:
+                       host.execState' = "Idle"
+                       host.occupancy' = "PostConditioning"
+                       host.epochValid' = false
+
+  [DEP_TO_AVAILABLE] WHILE eqMatches and not replayDone and phaseAndBatch and timeMonotonic and not needsPostConditioning
+                     WHEN ReportMaterialDeparted
+                     SHALL emit MaterialDepartedRecorded
+                     post:
+                       host.execState' = "Idle"
+                       host.occupancy' = "Available"
+                       host.epochValid' = false

@@ -1,0 +1,35 @@
+# @req: REQ-6.1, REQ-6.2
+slice EquipmentManager.UnregisterBatch
+
+where:
+  found          = batchQueued and area.queuedCount > 0                                  as "processBatchId is currently queued"
+  validRefund    = itemCount > 0 and byteSize > 0 and itemCount <= area.usedItems and byteSize <= area.usedBytes as "exact refund fits used capacity"
+  lastQueuedOnly = area.occupancyMode == "QueuedOnly" and area.queuedCount == 1          as "last queued batch in QueuedOnly mode"
+
+axioms:
+  [AX-EM-FANOUT] ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-CAP]    ALWAYS (area.usedItems >= 0 and area.usedItems <= area.maxItems and area.usedBytes >= 0 and area.usedBytes <= area.maxBytes)
+  [AX-EM-COUNTS] ALWAYS (area.queuedCount >= 0 and area.inFlightCount >= 0 and area.heldVerificationCount >= 0 and area.heldVerificationCount <= area.inFlightCount and area.pendingHostAcks >= 0)
+
+rules:
+  [EM_UNREG_NOT_FOUND]  IF not found or not validRefund
+                        WHEN UnregisterBatch
+                        THEN SHALL reject request with AREA_REGISTRATION_NOT_FOUND
+
+  [EM_UNREG_TO_EMPTY]   WHILE found and validRefund and lastQueuedOnly
+                        WHEN UnregisterBatch
+                        SHALL emit AreaBatchUnregistered
+                        post:
+                          area.usedItems' = area.usedItems - itemCount
+                          area.usedBytes' = area.usedBytes - byteSize
+                          area.queuedCount' = area.queuedCount - 1
+                          area.occupancyMode' = "Empty"
+
+  [EM_UNREG_KEEP_MODE]  WHILE found and validRefund and not lastQueuedOnly
+                        WHEN UnregisterBatch
+                        SHALL emit AreaBatchUnregistered
+                        post:
+                          area.usedItems' = area.usedItems - itemCount
+                          area.usedBytes' = area.usedBytes - byteSize
+                          area.queuedCount' = area.queuedCount - 1
+                          area.occupancyMode' = area.occupancyMode

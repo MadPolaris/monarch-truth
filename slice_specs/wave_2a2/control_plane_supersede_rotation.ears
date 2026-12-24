@@ -1,0 +1,53 @@
+# @req: REQ-5.1, REQ-5.3, REQ-5.4
+slice ControlPlane.SupersedeRotation
+
+where:
+  adminOk    = isControlAdmin               as "caller holds ControlAdmin privilege"
+  auditOk    = auditComplete                as "non-empty operatorId and reason supplied"
+  active     = cp.barrierActive             as "an active rotation barrier exists to supersede"
+  hasAreas   = expectedAreasCount > 0       as "non-empty expectedAreas set for new jump"
+  areasClean = not expectedContainsExcluded as "expectedAreas contains zero already-excluded areas"
+  upwardJump = jumpTo > cp.targetGen        as "strictly upward jumpTo > active targetGen (zero rollback)"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+
+rules:
+  [CP_SUP_NOT_ADMIN]  IF not adminOk
+                      WHEN SupersedeRotation
+                      THEN SHALL reject request with CONTROL_ADMIN_REQUIRED
+
+  [CP_SUP_NO_AUDIT]   IF adminOk and not auditOk
+                      WHEN SupersedeRotation
+                      THEN SHALL reject request with CONTROL_AUDIT_REQUIRED
+
+  [CP_SUP_NO_BARRIER] IF adminOk and auditOk and not active
+                      WHEN SupersedeRotation
+                      THEN SHALL reject request with ROTATION_NOT_ACTIVE
+
+  [CP_SUP_NO_AREAS]   IF adminOk and auditOk and active and not hasAreas
+                      WHEN SupersedeRotation
+                      THEN SHALL reject request with ROTATION_AREAS_REQUIRED
+
+  [CP_SUP_EXCL_AREA]  IF adminOk and auditOk and active and hasAreas and not areasClean
+                      WHEN SupersedeRotation
+                      THEN SHALL reject request with ROTATION_EXCLUDED_AREA_IN_EXPECTED
+
+  [CP_SUP_NO_JUMP]    IF adminOk and auditOk and active and hasAreas and areasClean and not upwardJump
+                      WHEN SupersedeRotation
+                      THEN SHALL reject request with GENERATION_NOT_MONOTONIC
+
+  [CP_SUP_SUPERSEDED] WHILE adminOk and auditOk and active and hasAreas and areasClean and upwardJump
+                      WHEN SupersedeRotation
+                      SHALL emit RotationSuperseded
+                      post:
+                        cp.barrierActive' = true
+                        cp.barrierPhase' = "Initiated"
+                        cp.barrierDriverActive' = true
+                        cp.targetGen' = jumpTo
+                        cp.pendingAreasCount' = expectedAreasCount
+                        cp.currentGen' = cp.currentGen

@@ -1,0 +1,35 @@
+# @req: REQ-3.10, REQ-5.1
+slice ControlPlane.RemoveBreakpointPolicy
+
+where:
+  authOk  = roleAllowed    as "caller is ControlOperator or ControlAdmin"
+  auditOk = auditComplete  as "non-empty operatorId and reason supplied"
+  found   = ruleExists     as "breakpoint ruleId exists in policy"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+
+rules:
+  [CP_BP_RM_DENIED]   IF not authOk
+                      WHEN RemoveBreakpointPolicy
+                      THEN SHALL reject request with CONTROL_PERMISSION_DENIED
+
+  [CP_BP_RM_NO_AUDIT] IF authOk and not auditOk
+                      WHEN RemoveBreakpointPolicy
+                      THEN SHALL reject request with CONTROL_AUDIT_REQUIRED
+
+  [CP_BP_RM_MISSING]  IF authOk and auditOk and not found
+                      WHEN RemoveBreakpointPolicy
+                      THEN SHALL reject request with BREAKPOINT_RULE_NOT_FOUND
+
+  [CP_BP_REMOVED]     WHILE authOk and auditOk and found
+                      WHEN RemoveBreakpointPolicy
+                      SHALL emit BreakpointPolicyRemoved
+                      post:
+                        cp.currentGen' = cp.currentGen
+                        cp.barrierActive' = cp.barrierActive
+                        cp.barrierPhase' = cp.barrierPhase

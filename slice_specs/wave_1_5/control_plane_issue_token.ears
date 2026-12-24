@@ -1,0 +1,29 @@
+# @req: REQ-5.1, REQ-5.2, REQ-5.3
+slice ControlPlane.IssueToken
+
+where:
+  barrierClosed   = not cp.barrierActive                       as "no active P5 rotation barrier"
+  expiryValid     = ttlPositive                                as "expiresAt strictly after now"
+  opsTtlCompliant = (not areaOpsScope) or withinAreaOpsMaxTtl  as "AreaOpsTokenScope respects short maxTtl"
+
+axioms:
+  [AX-CP-1] ALWAYS cp.currentGen >= 1
+
+rules:
+  [CP_BARRIER_OPEN] IF not barrierClosed
+                    WHEN IssueToken
+                    THEN SHALL reject request with ROTATION_ACK_BARRIER_INCOMPLETE
+
+  [CP_EXPIRED]      IF barrierClosed and not expiryValid
+                    WHEN IssueToken
+                    THEN SHALL reject request with TOKEN_EXPIRED
+
+  [CP_OPS_TTL]      IF barrierClosed and expiryValid and not opsTtlCompliant
+                    WHEN IssueToken
+                    THEN SHALL reject request with TOKEN_AREA_OPS_TTL_EXCEEDED
+
+  [CP_ISSUED]       WHILE barrierClosed and expiryValid and opsTtlCompliant
+                    WHEN IssueToken
+                    SHALL emit TokenIssuedAudit
+                    post:
+                      cp.currentGen' = cp.currentGen

@@ -1,0 +1,42 @@
+# @req: REQ-5.5, REQ-6.2
+slice EquipmentHost.Abort
+
+where:
+  capOk            = capabilitySupported                                     as "behavior supports Abort"
+  activeExec       = host.execState != "Idle"                                as "executionState is non-Idle"
+  tokenValid       = tokenProofValid and tokenNotExpired and tokenScopeOk    as "TOK|v1 signature, expiry, and Lot/AreaOps scope valid"
+  abortRunning     = host.execState == "Aborting" and host.inFlightHookActive as "abort hook already in flight on this JVM"
+
+axioms:
+  [AX-EH-ABORT-1] ALWAYS (host.execState == "Idle" or host.occupancy == "Occupied")
+  [AX-EH-ABORT-2] ALWAYS ((not host.inFlightHookActive) or host.execState == "Aborting")
+
+rules:
+  [ABORT_IDLE]         IF not activeExec
+                       WHEN Abort
+                       THEN SHALL reject request with INVALID_STATE
+
+  [ABORT_NO_CAP]       IF activeExec and not capOk
+                       WHEN Abort
+                       THEN SHALL reject request with CAPABILITY_NOT_SUPPORTED
+
+  [ABORT_BAD_TOKEN]    IF activeExec and capOk and not tokenValid
+                       WHEN Abort
+                       THEN SHALL reject request with INVALID_ISSUER_PROOF
+
+  [ABORT_ALREADY_LIVE] WHILE activeExec and capOk and tokenValid and abortRunning
+                       WHEN Abort
+                       SHALL succeed-empty
+                       post:
+                         host.execState' = "Aborting"
+                         host.occupancy' = "Occupied"
+                         host.inFlightHookActive' = true
+
+  [ABORT_DISPATCHED]   WHILE activeExec and capOk and tokenValid and not abortRunning
+                       WHEN Abort
+                       SHALL emit AbortRequested
+                       post:
+                         host.execState' = "Aborting"
+                         host.occupancy' = "Occupied"
+                         host.inFlightHookActive' = true
+                         host.transitionEpoch' = host.transitionEpoch + 1

@@ -1,0 +1,480 @@
+# @req: REQ-3.9, REQ-3.10, REQ-4.3
+# Single canonical ApplyBreakpointDisposition slice (supersedes wave_1_6/lot_apply_breakpoint_disposition.ears).
+# Atomic multi-event P0 lock:
+#   - BP_DISP_HOP_RELEASED persists Effect.persist(Vector(BreakpointDispositionApplied, ProcessBatchDispatched)).
+#   - BP_DISP_*_DRAIN persists Effect.persist(Vector(BreakpointDispositionApplied, BreakpointDispatchReleased, ProcessBatchDispatched))
+#     when clearing the final hold also unblocks unrelated deferred primary pending dispatches via drainReadyBreakpointDispatches.
+#   - Side branches (countsTowardConservation = false) NEVER alter primary failedItems or primary inFlightItems (C-11).
+slice Lot.ApplyBreakpointDisposition
+
+where:
+  isUninit              = lot.lotPhase == "Uninitialized"                                     as "lot not initialized"
+  isTerminal            = lot.lotPhase == "Terminal"                                          as "lot already terminal"
+  isActive              = lot.lotPhase == "Active"                                            as "lot active"
+  lotAligned            = lotMatches                                                          as "disposition lotId matches target lot"
+  hasBpHold             = lot.breakpointHoldsCount > 0                                        as "at least one active breakpoint hold exists"
+  validHold             = isActive and lotAligned and hasBpHold and holdFound                 as "existing breakpoint hold located on matching active lot"
+  clearsLastBp          = lot.breakpointHoldsCount == 1                                       as "disposition clears the last remaining breakpoint hold"
+  hasBizHold            = lot.activeHoldsCount > lot.breakpointHoldsCount                     as "orthogonal business hold remains active"
+  clearsToNoneUnblocked = clearsLastBp and not hasBizHold and not lot.awaitingToken           as "removing this breakpoint hold leaves zero holds and not awaitingToken"
+  becomesRunnable       = clearsToNoneUnblocked and lot.tokenFresh                            as "removing this breakpoint hold leaves lot fully runnable with fresh cached TTL token"
+  primaryConservation   = countsTowardConservation                                            as "primary branch counts toward conservation (Fork side branch is false)"
+  terminalDecision      = isTerminalOutcome                                                   as "route decision is terminal exit"
+  readyPrimary          = validHold and pendingItems > 0 and primaryConservation and outcomeConserved and pendingItems <= lot.pendingBreakpointItems as "valid primary-branch disposition"
+  readySide             = validHold and pendingItems > 0 and not primaryConservation and outcomeConserved as "valid Fork side-branch disposition"
+  primaryNowSettled     = lot.inFlightItems == 0 and lot.uncertainItems == 0 and lot.pendingBreakpointItems == pendingItems and lot.completedItems + lot.failedItems + pendingItems == lot.totalItems as "terminal primary disposition settles exact conservation total across all lot items"
+  exactFinalClosed      = primaryNowSettled and lot.waitingJoinCount == 0                     as "terminal primary disposition closes exact lot conservation total with zero join waits"
+  sideClosesToTerminal  = lot.allItemsSettled and lot.waitingJoinCount == 0                   as "all primary items already terminally settled with zero join waits; side terminal disposition closes lot"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or lot.pendingBreakpointItems == 0))
+
+rules:
+  [BP_DISP_UNINIT]                     IF isUninit
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with LOT_NOT_FOUND
+
+  [BP_DISP_TERMINAL]                   IF isTerminal
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with INVALID_STATE
+
+  [BP_DISP_LOT_MISMATCH]               IF isActive and not lotAligned
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with BREAKPOINT_DISPOSITION_LOT_MISMATCH
+
+  [BP_DISP_NO_BP_ACTIVE]               IF isActive and lotAligned and not hasBpHold
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with BREAKPOINT_HOLD_NOT_FOUND
+
+  [BP_DISP_HOLD_MISSING]               IF isActive and lotAligned and hasBpHold and not holdFound
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with BREAKPOINT_HOLD_NOT_FOUND
+
+  [BP_DISP_NONPOS_ITEMS]               IF validHold and pendingItems <= 0
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_OVER_PENDING]               IF validHold and pendingItems > 0 and primaryConservation and pendingItems > lot.pendingBreakpointItems
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_BROKEN_CONS]                IF validHold and pendingItems > 0 and primaryConservation and pendingItems <= lot.pendingBreakpointItems and not outcomeConserved
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_BROKEN_CONS_SIDE]           IF validHold and pendingItems > 0 and not primaryConservation and not outcomeConserved
+                                       WHEN ApplyBreakpointDisposition
+                                       THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [BP_DISP_TERM_CLOSE]                 WHILE readyPrimary and terminalDecision and clearsToNoneUnblocked and exactFinalClosed
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Terminal"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.tokenFresh' = false
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.activeBranchCount' = 0
+                                         lot.waitingJoinCount' = 0
+                                         lot.stepToNextOutcomeArmed' = false
+                                         lot.decisionPending' = false
+                                         lot.decisionTimerActive' = false
+                                         lot.decisionTimedOut' = false
+                                         lot.allItemsSettled' = true
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_WAIT]          WHILE readyPrimary and terminalDecision and clearsToNoneUnblocked and primaryNowSettled and not exactFinalClosed
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = true
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY]               WHILE readyPrimary and terminalDecision and becomesRunnable and not primaryNowSettled and pendingItems == lot.pendingBreakpointItems
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = false
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_DRAIN]         WHILE readyPrimary and terminalDecision and becomesRunnable and not primaryNowSettled and pendingItems < lot.pendingBreakpointItems
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispatchReleased
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems - pendingItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = false
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_EXPIRED]       WHILE readyPrimary and terminalDecision and clearsToNoneUnblocked and not lot.tokenFresh and not primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = false
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_AWAIT_SETTLED] WHILE readyPrimary and terminalDecision and clearsLastBp and not hasBizHold and lot.awaitingToken and primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = true
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_AWAIT]         WHILE readyPrimary and terminalDecision and clearsLastBp and not hasBizHold and lot.awaitingToken and not primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = false
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_BIZ_SETTLED]   WHILE readyPrimary and terminalDecision and clearsLastBp and hasBizHold and primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "Business"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = true
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_BIZ]           WHILE readyPrimary and terminalDecision and clearsLastBp and hasBizHold and not primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "Business"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = false
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_BP_SETTLED]    WHILE readyPrimary and terminalDecision and not clearsLastBp and not hasBizHold and primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
+                                         lot.holdKind' = "Breakpoint"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = true
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_BP]            WHILE readyPrimary and terminalDecision and not clearsLastBp and not hasBizHold and not primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
+                                         lot.holdKind' = "Breakpoint"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = false
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_BOTH_SETTLED]  WHILE readyPrimary and terminalDecision and not clearsLastBp and hasBizHold and primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
+                                         lot.holdKind' = "Both"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = true
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_PRIMARY_BOTH]          WHILE readyPrimary and terminalDecision and not clearsLastBp and hasBizHold and not primaryNowSettled
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
+                                         lot.holdKind' = "Both"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems - pendingItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems + pendingItems
+                                         lot.allItemsSettled' = false
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_SIDE_CLOSE]            WHILE readySide and terminalDecision and clearsToNoneUnblocked and sideClosesToTerminal
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Terminal"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.tokenFresh' = false
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.activeBranchCount' = 0
+                                         lot.waitingJoinCount' = 0
+                                         lot.stepToNextOutcomeArmed' = false
+                                         lot.decisionPending' = false
+                                         lot.decisionTimerActive' = false
+                                         lot.decisionTimedOut' = false
+                                         lot.allItemsSettled' = true
+                                         lot.failedItems' = lot.failedItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_SIDE]                  WHILE readySide and terminalDecision and becomesRunnable and not sideClosesToTerminal and lot.pendingBreakpointItems == 0
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems
+                                         lot.allItemsSettled' = lot.allItemsSettled
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_SIDE_DRAIN]            WHILE readySide and terminalDecision and becomesRunnable and not sideClosesToTerminal and lot.pendingBreakpointItems > 0
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispatchReleased
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                         lot.failedItems' = lot.failedItems
+                                         lot.allItemsSettled' = lot.allItemsSettled
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_SIDE_EXPIRED]          WHILE readySide and terminalDecision and clearsToNoneUnblocked and not lot.tokenFresh and not sideClosesToTerminal
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_SIDE_AWAIT]            WHILE readySide and terminalDecision and clearsLastBp and not hasBizHold and lot.awaitingToken
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_SIDE_BIZ]              WHILE readySide and terminalDecision and clearsLastBp and hasBizHold
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "Business"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_SIDE_BP]               WHILE readySide and terminalDecision and not clearsLastBp and not hasBizHold
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
+                                         lot.holdKind' = "Breakpoint"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_TERM_SIDE_BOTH]             WHILE readySide and terminalDecision and not clearsLastBp and hasBizHold
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
+                                         lot.holdKind' = "Both"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.failedItems' = lot.failedItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_HOP_DEFERRED_EXPIRED]       WHILE (readyPrimary or readySide) and not terminalDecision and clearsToNoneUnblocked and not lot.tokenFresh
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_HOP_DEFERRED]               WHILE (readyPrimary or readySide) and not terminalDecision and clearsLastBp and not hasBizHold and lot.awaitingToken
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_HOP_DEFERRED_BIZ]           WHILE (readyPrimary or readySide) and not terminalDecision and clearsLastBp and hasBizHold
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "Business"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_HOP_DEFERRED_BP]            WHILE (readyPrimary or readySide) and not terminalDecision and not clearsLastBp and not hasBizHold
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
+                                         lot.holdKind' = "Breakpoint"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_HOP_DEFERRED_BOTH]          WHILE (readyPrimary or readySide) and not terminalDecision and not clearsLastBp and hasBizHold
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                         lot.breakpointHoldsCount' = lot.breakpointHoldsCount - 1
+                                         lot.holdKind' = "Both"
+                                         lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_HOP_RELEASED]               WHILE readyPrimary and not terminalDecision and becomesRunnable and pendingItems == lot.pendingBreakpointItems
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems + pendingItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_HOP_RELEASED_DRAIN]         WHILE readyPrimary and not terminalDecision and becomesRunnable and pendingItems < lot.pendingBreakpointItems
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispatchReleased
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_SIDE_RELEASED]              WHILE readySide and not terminalDecision and becomesRunnable and lot.pendingBreakpointItems == 0
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispositionApplied
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems
+                                         lot.historyVisitCount' = lot.historyVisitCount
+
+  [BP_DISP_SIDE_RELEASED_DRAIN]        WHILE readySide and not terminalDecision and becomesRunnable and lot.pendingBreakpointItems > 0
+                                       WHEN ApplyBreakpointDisposition
+                                       SHALL emit BreakpointDispatchReleased
+                                       post:
+                                         lot.lotPhase' = "Active"
+                                         lot.activeHoldsCount' = 0
+                                         lot.breakpointHoldsCount' = 0
+                                         lot.holdKind' = "None"
+                                         lot.pendingBreakpointItems' = 0
+                                         lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                         lot.historyVisitCount' = lot.historyVisitCount

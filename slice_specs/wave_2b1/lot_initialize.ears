@@ -1,0 +1,124 @@
+# @req: REQ-3.7, REQ-3.8, REQ-3.9, REQ-3.10, REQ-5.1, REQ-5.3, REQ-5.4
+# Atomic multi-event P0 lock: LOT_INIT_ENTRY_BREAKPOINT MUST persist Effect.persist(Vector(LotInitialized, BreakpointDispatchParked)).
+# R-14 full-dimension guards: dual-dimension amountMinor, workOrderId+lotId token scope, and EnvelopeBudget.
+slice Lot.InitializeLot
+
+where:
+  alreadyActive   = lot.lotPhase == "Active"                                                                                                                               as "lot already initialized and active"
+  alreadyTerminal = lot.lotPhase == "Terminal"                                                                                                                             as "lot already terminal"
+  uninit          = lot.lotPhase == "Uninitialized"                                                                                                                        as "lot not yet initialized"
+  validInit       = initTotalItems > 0 and initTotalAmountMinor >= 0 and initProofValid and initTokenNotExpired and initScopeMatchesWorkOrder and initScopeMatchesLot and initTokenGen >= 1 and withinEnvelopeBudget as "initial lot totals, dual-dimension amount, fencing token scope, and envelope budget strictly valid"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and lot.totalAmountMinor == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.completedAmountMinor == 0 and lot.failedAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor + lot.uncertainAmountMinor + lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor <= lot.totalAmountMinor and (lot.inFlightItems > 0 or lot.inFlightAmountMinor == 0) and (lot.uncertainItems > 0 or lot.uncertainAmountMinor == 0) and (lot.pendingBreakpointItems > 0 or lot.pendingBreakpointAmountMinor == 0) and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or (lot.pendingBreakpointItems == 0 and lot.pendingBreakpointAmountMinor == 0)))
+  [AX-LOT-GEN]   ALWAYS ((lot.lotPhase == "Uninitialized" and lot.tokenGen == 0) or (lot.lotPhase != "Uninitialized" and lot.tokenGen >= 1))
+  [AX-LOT-HIST]  ALWAYS (lot.lotPhase != "Uninitialized" or lot.historyVisitCount == 0)
+
+rules:
+  [LOT_INIT_ALREADY_ACTIVE]    IF alreadyActive
+                               WHEN InitializeLot
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_INIT_ALREADY_TERMINAL]  IF alreadyTerminal
+                               WHEN InitializeLot
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_INIT_BAD_ITEMS]         IF uninit and initTotalItems <= 0
+                               WHEN InitializeLot
+                               THEN SHALL reject request with INVALID_LOT_TOTALS
+
+  [LOT_INIT_BAD_AMOUNT]        IF uninit and initTotalItems > 0 and initTotalAmountMinor < 0
+                               WHEN InitializeLot
+                               THEN SHALL reject request with INVALID_LOT_TOTALS
+
+  [LOT_INIT_BAD_PROOF]         IF uninit and initTotalItems > 0 and initTotalAmountMinor >= 0 and not initProofValid
+                               WHEN InitializeLot
+                               THEN SHALL reject request with INVALID_ISSUER_PROOF
+
+  [LOT_INIT_EXPIRED_TOKEN]     IF uninit and initTotalItems > 0 and initTotalAmountMinor >= 0 and initProofValid and not initTokenNotExpired
+                               WHEN InitializeLot
+                               THEN SHALL reject request with TOKEN_EXPIRED
+
+  [LOT_INIT_BAD_WO_SCOPE]      IF uninit and initTotalItems > 0 and initTotalAmountMinor >= 0 and initProofValid and initTokenNotExpired and not initScopeMatchesWorkOrder
+                               WHEN InitializeLot
+                               THEN SHALL reject request with TOKEN_SCOPE_WORKORDER_MISMATCH
+
+  [LOT_INIT_BAD_SCOPE]         IF uninit and initTotalItems > 0 and initTotalAmountMinor >= 0 and initProofValid and initTokenNotExpired and initScopeMatchesWorkOrder and not initScopeMatchesLot
+                               WHEN InitializeLot
+                               THEN SHALL reject request with TOKEN_SCOPE_LOT_MISMATCH
+
+  [LOT_INIT_BAD_GEN]           IF uninit and initTotalItems > 0 and initTotalAmountMinor >= 0 and initProofValid and initTokenNotExpired and initScopeMatchesWorkOrder and initScopeMatchesLot and initTokenGen < 1
+                               WHEN InitializeLot
+                               THEN SHALL reject request with TOKEN_GENERATION_REGRESSION
+
+  [LOT_INIT_ENVELOPE_EXCEEDED] IF uninit and initTotalItems > 0 and initTotalAmountMinor >= 0 and initProofValid and initTokenNotExpired and initScopeMatchesWorkOrder and initScopeMatchesLot and initTokenGen >= 1 and not withinEnvelopeBudget
+                               WHEN InitializeLot
+                               THEN SHALL reject request with ENVELOPE_BUDGET_EXCEEDED
+
+  [LOT_INIT_PROCEED]           WHILE uninit and validInit and not entryBreakpointHit
+                               WHEN InitializeLot
+                               SHALL emit LotInitialized
+                               post:
+                                 lot.lotPhase' = "Active"
+                                 lot.totalItems' = initTotalItems
+                                 lot.totalAmountMinor' = initTotalAmountMinor
+                                 lot.completedItems' = 0
+                                 lot.completedAmountMinor' = 0
+                                 lot.failedItems' = 0
+                                 lot.failedAmountMinor' = 0
+                                 lot.uncertainItems' = 0
+                                 lot.uncertainAmountMinor' = 0
+                                 lot.inFlightItems' = 0
+                                 lot.inFlightAmountMinor' = 0
+                                 lot.pendingBreakpointItems' = 0
+                                 lot.pendingBreakpointAmountMinor' = 0
+                                 lot.holdKind' = "None"
+                                 lot.activeHoldsCount' = 0
+                                 lot.breakpointHoldsCount' = 0
+                                 lot.awaitingToken' = false
+                                 lot.tokenFresh' = true
+                                 lot.tokenGen' = initTokenGen
+                                 lot.historyVisitCount' = 0
+                                 lot.decisionPending' = false
+                                 lot.decisionTimerActive' = false
+                                 lot.decisionTimedOut' = false
+                                 lot.stepToNextOutcomeArmed' = false
+                                 lot.allItemsSettled' = false
+                                 lot.hasUncertainItems' = false
+                                 lot.activeBranchCount' = 1
+                                 lot.waitingJoinCount' = 0
+
+  [LOT_INIT_ENTRY_BREAKPOINT]  WHILE uninit and validInit and entryBreakpointHit
+                               WHEN InitializeLot
+                               SHALL emit BreakpointDispatchParked
+                               post:
+                                 lot.lotPhase' = "Active"
+                                 lot.totalItems' = initTotalItems
+                                 lot.totalAmountMinor' = initTotalAmountMinor
+                                 lot.completedItems' = 0
+                                 lot.completedAmountMinor' = 0
+                                 lot.failedItems' = 0
+                                 lot.failedAmountMinor' = 0
+                                 lot.uncertainItems' = 0
+                                 lot.uncertainAmountMinor' = 0
+                                 lot.inFlightItems' = 0
+                                 lot.inFlightAmountMinor' = 0
+                                 lot.pendingBreakpointItems' = initTotalItems
+                                 lot.pendingBreakpointAmountMinor' = initTotalAmountMinor
+                                 lot.holdKind' = "Breakpoint"
+                                 lot.activeHoldsCount' = 1
+                                 lot.breakpointHoldsCount' = 1
+                                 lot.awaitingToken' = false
+                                 lot.tokenFresh' = true
+                                 lot.tokenGen' = initTokenGen
+                                 lot.historyVisitCount' = 0
+                                 lot.decisionPending' = false
+                                 lot.decisionTimerActive' = false
+                                 lot.decisionTimedOut' = false
+                                 lot.stepToNextOutcomeArmed' = false
+                                 lot.allItemsSettled' = false
+                                 lot.hasUncertainItems' = false
+                                 lot.activeBranchCount' = 1
+                                 lot.waitingJoinCount' = 0

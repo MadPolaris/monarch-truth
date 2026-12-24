@@ -1,0 +1,53 @@
+# @req: REQ-5.5, REQ-6.2
+slice EquipmentHost.ResolveVerification
+
+where:
+  auditComplete       = operatorPresent and reasonPresent                 as "operatorId and reason non-empty"
+  tokenValid          = tokenSignatureValid and tokenNotExpired           as "TOK|v1 signature and expiry valid"
+  occupied            = host.occupancy == "Occupied"                      as "host physically occupied"
+  idleState           = host.execState == "Idle"                          as "host execution state is Idle"
+  eligibleNotStarted  = occupied and idleState                            as "eligible for ConfirmedNotStarted"
+  eligibleStopped     = occupied and (idleState or host.verificationRequired or host.heartbeatLost or host.crashedTransitional) as "eligible for ConfirmedStoppedAwaitingUnload"
+  modeNotStarted      = resolution == "ConfirmedNotStarted"               as "resolution is ConfirmedNotStarted"
+  modeStopped         = resolution == "ConfirmedStoppedAwaitingUnload"    as "resolution is ConfirmedStoppedAwaitingUnload"
+  validResolutionMode = modeNotStarted or modeStopped                     as "known verification resolution"
+  eligibleForMode     = (modeNotStarted and eligibleNotStarted) or (modeStopped and eligibleStopped) as "host eligible for requested resolution"
+
+axioms:
+  [AX-EH-VR-1] ALWAYS (host.execState == "Idle" or host.occupancy == "Occupied")
+
+rules:
+  [VR_NO_AUDIT]    IF not auditComplete
+                   WHEN ResolveVerification
+                   THEN SHALL reject request with HOST_VERIFICATION_AUDIT_REQUIRED
+
+  [VR_BAD_MODE]    IF auditComplete and not validResolutionMode
+                   WHEN ResolveVerification
+                   THEN SHALL reject request with HOST_INVALID_VERIFICATION_RESOLUTION
+
+  [VR_NOT_ELIGIBLE] IF auditComplete and validResolutionMode and not eligibleForMode
+                    WHEN ResolveVerification
+                    THEN SHALL reject request with HOST_NOT_IN_VERIFICATION
+
+  [VR_BAD_TOKEN]   IF auditComplete and validResolutionMode and eligibleForMode and not tokenValid
+                   WHEN ResolveVerification
+                   THEN SHALL reject request with INVALID_ISSUER_PROOF
+
+  [VR_NOT_STARTED] WHILE auditComplete and tokenValid and modeNotStarted and eligibleNotStarted
+                   WHEN ResolveVerification
+                   SHALL emit VerificationResolved
+                   post:
+                     host.execState' = "Idle"
+                     host.occupancy' = "Available"
+                     host.keepAliveAlert' = false
+                     host.verificationRequired' = false
+
+  [VR_STOPPED]     WHILE auditComplete and tokenValid and modeStopped and eligibleStopped
+                   WHEN ResolveVerification
+                   SHALL emit VerificationResolved
+                   post:
+                     host.execState' = "Idle"
+                     host.occupancy' = "StoppedAwaitingUnload"
+                     host.keepAliveAlert' = false
+                     host.verificationRequired' = false
+                     host.outboxEnqueued' = true

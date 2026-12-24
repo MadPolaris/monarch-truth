@@ -1,0 +1,92 @@
+# @req: REQ-3.8, REQ-4.3
+# R-14 full-dimension guards: lotId identity match and holdKind=="Both" breakpoint holdId collision rejection (BREAKPOINT_HOLD_RESERVED).
+slice Lot.ApplyHold
+
+where:
+  isUninit   = lot.lotPhase == "Uninitialized"                  as "lot not initialized"
+  isTerminal = lot.lotPhase == "Terminal"                       as "lot already terminal"
+  isActive   = lot.lotPhase == "Active"                         as "lot active"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and lot.totalAmountMinor == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.completedAmountMinor == 0 and lot.failedAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor + lot.uncertainAmountMinor + lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor <= lot.totalAmountMinor and (lot.inFlightItems > 0 or lot.inFlightAmountMinor == 0) and (lot.uncertainItems > 0 or lot.uncertainAmountMinor == 0) and (lot.pendingBreakpointItems > 0 or lot.pendingBreakpointAmountMinor == 0) and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or (lot.pendingBreakpointItems == 0 and lot.pendingBreakpointAmountMinor == 0)))
+
+rules:
+  [LOT_HOLD_UNINIT]               IF isUninit
+                                  WHEN ApplyHold
+                                  THEN SHALL reject request with LOT_NOT_FOUND
+
+  [LOT_HOLD_TERMINAL]             IF isTerminal
+                                  WHEN ApplyHold
+                                  THEN SHALL reject request with INVALID_STATE
+
+  [LOT_HOLD_LOT_MISMATCH]         IF isActive and not lotMatches
+                                  WHEN ApplyHold
+                                  THEN SHALL reject request with LOT_ID_MISMATCH
+
+  [LOT_HOLD_EMPTY_ID]             IF isActive and lotMatches and not holdIdNonEmpty
+                                  WHEN ApplyHold
+                                  THEN SHALL reject request with INVALID_STATE
+
+  [LOT_HOLD_BIZ_RESERVED]         IF isActive and lotMatches and holdIdNonEmpty and isBreakpointReason
+                                  WHEN ApplyHold
+                                  THEN SHALL reject request with BREAKPOINT_HOLD_RESERVED
+
+  [LOT_HOLD_BP_ID_COLLISION]      IF isActive and lotMatches and holdIdNonEmpty and not isBreakpointReason and lot.holdKind == "Breakpoint" and holdAlreadyActive
+                                  WHEN ApplyHold
+                                  THEN SHALL reject request with BREAKPOINT_HOLD_RESERVED
+
+  [LOT_HOLD_BP_ID_COLLISION_BOTH] IF isActive and lotMatches and holdIdNonEmpty and not isBreakpointReason and lot.holdKind == "Both" and holdAlreadyActive and existingHoldIsBreakpoint
+                                  WHEN ApplyHold
+                                  THEN SHALL reject request with BREAKPOINT_HOLD_RESERVED
+
+  [LOT_HOLD_IDEMPOTENT]           WHILE isActive and lotMatches and holdIdNonEmpty and not isBreakpointReason and lot.holdKind == "Business" and holdAlreadyActive
+                                  WHEN ApplyHold
+                                  SHALL succeed-empty
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.activeHoldsCount' = lot.activeHoldsCount
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                    lot.holdKind' = lot.holdKind
+                                    lot.awaitingToken' = lot.awaitingToken
+
+  [LOT_HOLD_IDEMPOTENT_BOTH]      WHILE isActive and lotMatches and holdIdNonEmpty and not isBreakpointReason and lot.holdKind == "Both" and holdAlreadyActive and not existingHoldIsBreakpoint
+                                  WHEN ApplyHold
+                                  SHALL succeed-empty
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.activeHoldsCount' = lot.activeHoldsCount
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                    lot.holdKind' = lot.holdKind
+                                    lot.awaitingToken' = lot.awaitingToken
+
+  [LOT_HOLD_ADDED_FIRST]          WHILE isActive and lotMatches and holdIdNonEmpty and not isBreakpointReason and lot.holdKind == "None"
+                                  WHEN ApplyHold
+                                  SHALL emit LotHeld
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.activeHoldsCount' = 1
+                                    lot.breakpointHoldsCount' = 0
+                                    lot.holdKind' = "Business"
+                                    lot.awaitingToken' = lot.awaitingToken
+
+  [LOT_HOLD_ADDED_BIZ]            WHILE isActive and lotMatches and holdIdNonEmpty and not isBreakpointReason and not holdAlreadyActive and lot.holdKind == "Business"
+                                  WHEN ApplyHold
+                                  SHALL emit LotHeld
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.breakpointHoldsCount' = 0
+                                    lot.holdKind' = "Business"
+                                    lot.awaitingToken' = lot.awaitingToken
+
+  [LOT_HOLD_ADDED_BOTH]           WHILE isActive and lotMatches and holdIdNonEmpty and not isBreakpointReason and not holdAlreadyActive and (lot.holdKind == "Breakpoint" or lot.holdKind == "Both")
+                                  WHEN ApplyHold
+                                  SHALL emit LotHeld
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                    lot.holdKind' = "Both"
+                                    lot.awaitingToken' = lot.awaitingToken

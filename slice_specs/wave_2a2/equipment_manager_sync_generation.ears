@@ -1,0 +1,62 @@
+# @req: REQ-5.3, REQ-5.4, REQ-5.5
+slice EquipmentManager.SyncAreaGeneration
+
+where:
+  proofOk        = proofValid                                        as "GEN|v1 control-plane signature valid"
+  fresh          = proofNotExpired                                   as "GEN|v1 proofExpiresAt not expired"
+  scopeOk        = scopeMatchesArea                                  as "RotationScope applies to this area"
+  genMonotonic   = newGen >= area.authGen                            as "generation update is monotonic"
+  idempotentOpen = newGen == area.authGen and area.admissionMode == "Open" as "duplicate GEN|v1 while already open"
+  needsSync      = newGen > area.authGen or area.admissionMode == "ExcludedAwaitingSync" as "advance or excluded-area catch-up rejoin"
+  hasHosts       = activeHostCount > 0                               as "active hosts snapped at ledger persist time"
+
+axioms:
+  [AX-EM-ADMISSION-ENUM] ALWAYS (area.admissionMode == "Open" or area.admissionMode == "ExcludedAwaitingSync")
+  [AX-EM-FANOUT]         ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-CAP]    ALWAYS (area.usedItems >= 0 and area.usedItems <= area.maxItems and area.usedBytes >= 0 and area.usedBytes <= area.maxBytes)
+  [AX-EM-COUNTS] ALWAYS (area.queuedCount >= 0 and area.inFlightCount >= 0 and area.heldVerificationCount >= 0 and area.heldVerificationCount <= area.inFlightCount and area.pendingHostAcks >= 0)
+  [AX-EM-GEN]    ALWAYS area.authGen >= 1
+
+rules:
+  [EM_GEN_BAD_PROOF]   IF not proofOk
+                       WHEN SyncAreaGeneration
+                       THEN SHALL reject request with INVALID_ISSUER_PROOF
+
+  [EM_GEN_EXPIRED]     IF proofOk and not fresh
+                       WHEN SyncAreaGeneration
+                       THEN SHALL reject request with TOKEN_EXPIRED
+
+  [EM_GEN_SCOPE_BAD]   IF proofOk and fresh and not scopeOk
+                       WHEN SyncAreaGeneration
+                       THEN SHALL reject request with GENERATION_SCOPE_MISMATCH
+
+  [EM_GEN_REGRESS]     IF proofOk and fresh and scopeOk and not genMonotonic
+                       WHEN SyncAreaGeneration
+                       THEN SHALL reject request with GENERATION_NOT_MONOTONIC
+
+  [EM_GEN_IDEMPOTENT]  WHILE proofOk and fresh and scopeOk and genMonotonic and idempotentOpen
+                       WHEN SyncAreaGeneration
+                       SHALL succeed-empty
+                       post:
+                         area.authGen' = area.authGen
+                         area.genSyncPhase' = area.genSyncPhase
+                         area.fanoutHookActive' = area.fanoutHookActive
+
+  [EM_GEN_SYNC_IMMED]  WHILE proofOk and fresh and scopeOk and genMonotonic and needsSync and not hasHosts
+                       WHEN SyncAreaGeneration
+                       SHALL emit AreaGenerationSynced
+                       post:
+                         area.authGen' = newGen
+                         area.admissionMode' = "Open"
+                         area.genSyncPhase' = "Idle"
+                         area.fanoutHookActive' = false
+                         area.pendingHostAcks' = 0
+
+  [EM_GEN_SYNC_FANOUT] WHILE proofOk and fresh and scopeOk and genMonotonic and needsSync and hasHosts
+                       WHEN SyncAreaGeneration
+                       SHALL emit AreaGenerationSynced
+                       post:
+                         area.authGen' = newGen
+                         area.genSyncPhase' = "FanoutInProgress"
+                         area.fanoutHookActive' = true
+                         area.pendingHostAcks' = activeHostCount

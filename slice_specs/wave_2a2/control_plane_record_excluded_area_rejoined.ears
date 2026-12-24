@@ -1,0 +1,47 @@
+# @req: REQ-5.4
+slice ControlPlane.RecordExcludedAreaRejoined
+
+where:
+  barrierClosed = not cp.barrierActive                                                                 as "no active rotation barrier (prevents split-brain rejoin on stale currentGen)"
+  isExcluded    = cp.exclusionState == "HasExcluded" and areaIsExcluded and cp.excludedAreasCount > 0  as "area is currently marked EXCLUDED"
+  proofOk       = proofAckValid                                                                        as "catch-up GEN|v1 acknowledgement verified"
+  genCaughtUp   = syncGen >= cp.currentGen                                                             as "area synced at least to current authoritative generation"
+  lastExcluded  = cp.excludedAreasCount == 1                                                           as "last excluded area rejoining restores Healthy cluster"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+
+rules:
+  [CP_REJOIN_BARRIER]  IF not barrierClosed
+                       WHEN RecordExcludedAreaRejoined
+                       THEN SHALL reject request with ROTATION_BARRIER_ACTIVE
+
+  [CP_REJOIN_NOT_EXCL] IF barrierClosed and not isExcluded
+                       WHEN RecordExcludedAreaRejoined
+                       THEN SHALL reject request with CONTROL_AREA_NOT_EXCLUDED
+
+  [CP_REJOIN_BAD_ACK]  IF barrierClosed and isExcluded and not proofOk
+                       WHEN RecordExcludedAreaRejoined
+                       THEN SHALL reject request with INVALID_ISSUER_PROOF
+
+  [CP_REJOIN_STALE]    IF barrierClosed and isExcluded and proofOk and not genCaughtUp
+                       WHEN RecordExcludedAreaRejoined
+                       THEN SHALL reject request with GENERATION_NOT_MONOTONIC
+
+  [CP_REJOIN_PARTIAL]  WHILE barrierClosed and isExcluded and proofOk and genCaughtUp and not lastExcluded
+                       WHEN RecordExcludedAreaRejoined
+                       SHALL emit ExcludedAreaRejoined
+                       post:
+                         cp.excludedAreasCount' = cp.excludedAreasCount - 1
+                         cp.exclusionState' = "HasExcluded"
+
+  [CP_REJOIN_HEALTHY]  WHILE barrierClosed and isExcluded and proofOk and genCaughtUp and lastExcluded
+                       WHEN RecordExcludedAreaRejoined
+                       SHALL emit ExcludedAreaRejoined
+                       post:
+                         cp.excludedAreasCount' = 0
+                         cp.exclusionState' = "Healthy"

@@ -1,0 +1,151 @@
+{
+  "$comment": "Monarch 0.4.0 Baseline REQ-* Paragraph Fingerprint Lock & Verification Space Registry. Any edit, addition, or deletion in monarch_v0_4_baseline_spec.md triggers [REQ_TEXT_DRIFT] / [REQ_NEW_UNTRACKED] in --tier0 with exact impacted EARS slices.",
+  "baselineSpec": "knowledge_base/monarch/monarch_v0_4_baseline_spec.md",
+  "requirements": {
+    "REQ-1.1": {
+      "sha256": "847c107ab42cc6a576ebfc5b012497c0b80fb3232a13c4db894662d890555e3a",
+      "verificationSpace": "architecture-and-static",
+      "note": "Core scope positioning (task completion orchestration only)"
+    },
+    "REQ-1.2": {
+      "sha256": "44236c062b5d897b4ad95a88215865348aad6d73743abfbc761573bc66ab0ec6",
+      "verificationSpace": "architecture-and-static",
+      "note": "Zero forbidden industry business words (Tier 0 grep = 0)"
+    },
+    "REQ-1.3": {
+      "sha256": "d55f5d7d8a3397b485d687bedded61bc71dfebf2c1436fe5c9d24d30f5c06d96",
+      "verificationSpace": "architecture-and-static",
+      "note": "Explicitly deferred hierarchical nesting non-goal for Phase 1"
+    },
+    "REQ-2.1": {
+      "sha256": "edd10a65f7716fbea92d45c0c44813c326bc58319630fa219577cdc0fa0ff9dc",
+      "verificationSpace": "architecture-and-static",
+      "note": "Library-first delivery sequence (core/persistence before downstream distill)"
+    },
+    "REQ-2.2": {
+      "sha256": "f2f5d9012201ea85cb1a6876d6cdd061f021f5bf489d82065a999198bd0662b0",
+      "verificationSpace": "architecture-and-static",
+      "note": "Minimal extension surface tracked by extension-surface-report.mjs"
+    },
+    "REQ-3.1": {
+      "sha256": "7c16417ebae5a0724c43d580010128e4002fd5c6f8e3844606aa435a9c4cb459",
+      "verificationSpace": "ears",
+      "note": "WorkOrder built-in Persistent Actor & pure ActivateWorkOrder command"
+    },
+    "REQ-3.2": {
+      "sha256": "09cc8704c236d74ee5ea3b158a8b23206d4de327acdfbaef63523ab102186081",
+      "verificationSpace": "ears",
+      "note": "First-trigger 5-state activation matrix & param conflict rejection"
+    },
+    "REQ-3.3": {
+      "sha256": "6d784f7200e70921e0ccb6bd1b8b523937d2c6504dd4269743af67bc9d831c35",
+      "verificationSpace": "ears",
+      "note": "activationKey hot retention & terminal tombstone non-revival"
+    },
+    "REQ-3.4": {
+      "sha256": "d0a271355e6a2b3062066012ddd4e0627d083ee91932e83ebe954386a67ec7c9",
+      "verificationSpace": "ears",
+      "note": "CONWIP admission + zero FeederCredit (Z3 01/02.smt2 + WorkOrderAndFeederSpec + wave_2b1 WorkOrder EARS slices)"
+    },
+    "REQ-3.5": {
+      "sha256": "f6440967fd9b0c3a591839b24c8c3d70408d54fa136cb82ee5659df40d0dd6c7",
+      "verificationSpace": "type-and-assembly",
+      "note": "CONWIP anti-deadlock & anti-starvation assembly validation (TwoFacadesExtensionSurfaceSpec)"
+    },
+    "REQ-3.6": {
+      "sha256": "d84c040be6d7bd8fde7272072669765fee851ca1a63fde0394602d6552df55e6",
+      "verificationSpace": "ears",
+      "note": "Cursor slicing & unified conservation identity (EARS + Z3 01.smt2 + WorkOrderAndFeederSpec)"
+    },
+    "REQ-3.7": {
+      "sha256": "0a30a86b3063293d38c25b11930de1cd98496fdd81e81edd7d034cccc2524618",
+      "verificationSpace": "ears",
+      "note": "LotConservationState single root & bounded memory ledger"
+    },
+    "REQ-3.8": {
+      "sha256": "c742d7c97eef970bf43c2426e84c89cde9a53af7de9aa4e870ed93f73a05ee52",
+      "verificationSpace": "ears",
+      "note": "Bounded 5-part root state, Multi-Hold orthogonality & EnvelopeBudget"
+    },
+    "REQ-3.9": {
+      "sha256": "8269e0c2b4c1d031dd022d7a6d601edb8519cd7b8eacd5a696658c06546e0f42",
+      "verificationSpace": "ears",
+      "note": "Single-step breakpoint dispatch gate (zero ProcessBatch / zero area capacity when parked)"
+    },
+    "REQ-3.10": {
+      "sha256": "83b6889bcdf7d3546081427a879e18d58916f673c6d3f98b641360970f75e1d1",
+      "verificationSpace": "ears",
+      "note": "ControlPlane LotNodesScope policy (no global single-step), Lot park/release/disposition, area unawareness"
+    },
+    "REQ-4.1": {
+      "sha256": "142f72c67da02a4efb34bc3715c6a33f6d759be2b76f3f9b4e7563ad4cf04439",
+      "verificationSpace": "architecture-and-static",
+      "note": "3-layer separation boundary (RawFeedback / Classifier / RouteFactory)"
+    },
+    "REQ-4.2": {
+      "sha256": "3e4d2000b64d110b2f64afabc67647a49e565a4b9391578eb149cb9bcf341772",
+      "verificationSpace": "type-and-assembly",
+      "note": "Default pass-through vs isDecisionPoint & irreversible node no-rework assembly check"
+    },
+    "REQ-4.3": {
+      "sha256": "dd92d350d70062a3d3e8996ff569d2d55d657f05ac572b918cf0a3a9287989ab",
+      "verificationSpace": "ears",
+      "note": "Dual-channel judgment, AsyncJudgmentEvent, JudgeAttribution & 5 provenance anchors"
+    },
+    "REQ-4.4": {
+      "sha256": "733f7fdded64f7874157034dacf195e25f01429e0016ac72e2f0dd27c658f90b",
+      "verificationSpace": "type-and-assembly",
+      "note": "RouteFactory/RouteContext compile-time RawFeedback exclusion, typed OutcomeCategory, zero Any/asInstanceOf"
+    },
+    "REQ-4.5": {
+      "sha256": "53e5309c4a33a0f7e5bc514fc72f699a6f2b2b7a7ac4c636031c6dccaa922a9a",
+      "verificationSpace": "architecture-and-static",
+      "note": "Stateless Classifier contract & local hard interlock boundary"
+    },
+    "REQ-5.1": {
+      "sha256": "a6e8024fed9aa32d9f1acd3136143fbff65b3400f2fce3a4b6360732ddab177f",
+      "verificationSpace": "ears",
+      "note": "ControlPlane sole generation incrementer & token issuer; Lot holds; Host verifies"
+    },
+    "REQ-5.2": {
+      "sha256": "98e3d80a4b97bdd4b975df8da0a7ddac775a284959bb538d33f18b66e10f17d6",
+      "verificationSpace": "ears",
+      "note": "Sealed TokenScope (LotTokenScope / AreaOpsTokenScope) & RotationScope"
+    },
+    "REQ-5.3": {
+      "sha256": "fb38084675ee66753d8a0506eda5a31ff787301e775def8cccce1cf49ea02b2e",
+      "verificationSpace": "ears",
+      "note": "P1 asymmetric proof SPI, GEN|v1 vs TOK|v1 separation, private-key isolation"
+    },
+    "REQ-5.4": {
+      "sha256": "9b2ee695beebf6e80b143be35a5f2d8a6edaafe5ea29bf1eb9348041e6298b39",
+      "verificationSpace": "ears",
+      "note": "GEN|v1 monotonic jump vs TOK|v1 verify-only + startGen vector invariant"
+    },
+    "REQ-5.5": {
+      "sha256": "85a1a3b45a8953d0eec28c30deaa3f525ba6136a787d22429c3fbdd6027616ce",
+      "verificationSpace": "ears",
+      "note": "Two-stage Manager pre-check vs Host final authoritative verification"
+    },
+    "REQ-5.6": {
+      "sha256": "b21362302d6c346770faf5bbe2e2776f6baa23ec1856d43ef0a9c0016fbb5368",
+      "verificationSpace": "architecture-and-static",
+      "note": "Pause != rotation conceptual contract & core pure value objects"
+    },
+    "REQ-6.1": {
+      "sha256": "97d37f08736e87b38b1403f8e35faef30ac3d37965f97aeb0f371d0789e3026b",
+      "verificationSpace": "ears",
+      "note": "EquipmentManager role guardrail & immutable Capacity value object"
+    },
+    "REQ-6.2": {
+      "sha256": "c459aee4964992044999e0c15ad3df7881ec9f4b63206303f423621708fb72d1",
+      "verificationSpace": "ears",
+      "note": "Capacity Protocol (Gate-1/atomic deduct/pull/Gate-2 3-way/physical release) & EquipmentHost 10x4 FSM"
+    },
+    "REQ-6.3": {
+      "sha256": "6c594010ad087476749a34c4ac16dbb9cbe33ed102cf7cab4493c69561318509",
+      "verificationSpace": "ears",
+      "note": "GroupingPolicy WithinWorkOrder / AcrossWorkOrdersByGroupKey without lotId mutation (AreaCapacityAndGroupingSpec + wave_2a2/equipment_manager_pull_batch.ears)"
+    }
+  }
+}

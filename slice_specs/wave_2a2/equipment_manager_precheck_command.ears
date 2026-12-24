@@ -1,0 +1,61 @@
+# @req: REQ-5.2, REQ-5.4, REQ-5.5
+slice EquipmentManager.PreCheckHostCommand
+
+where:
+  advanceAllowed = (not isAdvance) or area.admissionMode == "Open" as "excluded area blocks advance commands until rejoin sync"
+  proofOk        = tokenProofValid                                 as "TOK|v1 signature valid"
+  tokenFresh     = tokenNotExpired                                 as "TOK|v1 token not expired"
+  areaMatch      = scopeMatchesArea                                as "token scope matches areaId"
+  opsAdvBlocked  = isAreaOpsScope and isAdvance                    as "AreaOpsTokenScope cannot execute advance commands"
+  opsActOk       = (not isAreaOpsScope) or opsActionAllowed        as "AreaOpsTokenScope action in allowlist"
+  opsTtlOk       = (not isAreaOpsScope) or opsTtlCompliant         as "AreaOpsTokenScope within short maxTtl"
+  genFuture      = tokenGen > area.authGen                         as "TOK|v1 generation ahead of area ledger"
+  genStale       = tokenGen < area.authGen                         as "TOK|v1 generation behind area ledger"
+  genExact       = tokenGen == area.authGen                        as "TOK|v1 generation equals area ledger"
+
+axioms:
+  [AX-EM-FANOUT] ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-GEN]    ALWAYS area.authGen >= 1
+
+rules:
+  [EM_PRE_EXCLUDED]   IF not advanceAllowed
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with AREA_EXCLUDED_AWAITING_SYNC
+
+  [EM_PRE_BAD_PROOF]  IF advanceAllowed and not proofOk
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with INVALID_ISSUER_PROOF
+
+  [EM_PRE_EXPIRED]    IF advanceAllowed and proofOk and not tokenFresh
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with TOKEN_EXPIRED
+
+  [EM_PRE_AREA_MISS]  IF advanceAllowed and proofOk and tokenFresh and not areaMatch
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with TOKEN_SCOPE_AREA_MISMATCH
+
+  [EM_PRE_OPS_ADV]    IF advanceAllowed and proofOk and tokenFresh and areaMatch and opsAdvBlocked
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with TOKEN_LOT_SCOPE_REQUIRED
+
+  [EM_PRE_OPS_ACT]    IF advanceAllowed and proofOk and tokenFresh and areaMatch and not opsAdvBlocked and not opsActOk
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with TOKEN_AREA_OPS_ACTION_FORBIDDEN
+
+  [EM_PRE_OPS_TTL]    IF advanceAllowed and proofOk and tokenFresh and areaMatch and not opsAdvBlocked and opsActOk and not opsTtlOk
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with TOKEN_AREA_OPS_TTL_EXCEEDED
+
+  [EM_PRE_FUTURE_GEN] IF advanceAllowed and proofOk and tokenFresh and areaMatch and not opsAdvBlocked and opsActOk and opsTtlOk and genFuture
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with TOKEN_FUTURE_GENERATION
+
+  [EM_PRE_STALE_GEN]  IF advanceAllowed and proofOk and tokenFresh and areaMatch and not opsAdvBlocked and opsActOk and opsTtlOk and genStale
+                      WHEN PreCheckHostCommand
+                      THEN SHALL reject request with TOKEN_STALE_GENERATION
+
+  [EM_PRE_PASSED]     WHILE advanceAllowed and proofOk and tokenFresh and areaMatch and not opsAdvBlocked and opsActOk and opsTtlOk and genExact
+                      WHEN PreCheckHostCommand
+                      SHALL succeed-empty
+                      post:
+                        area.authGen' = area.authGen

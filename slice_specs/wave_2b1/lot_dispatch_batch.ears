@@ -1,0 +1,85 @@
+# @req: REQ-3.6, REQ-3.7, REQ-3.8, REQ-5.1
+# Single canonical DispatchProcessBatch slice (supersedes wave_1_5/lot_dispatch_batch.ears).
+# R-14 full-dimension guards: dual-dimension amountMinor conservation, executionTokenValid, and EnvelopeBudget.
+slice Lot.DispatchProcessBatch
+
+where:
+  isUninit           = lot.lotPhase == "Uninitialized"                                                                                                       as "lot not initialized"
+  isTerminal         = lot.lotPhase == "Terminal"                                                                                                            as "lot already terminal"
+  isActive           = lot.lotPhase == "Active"                                                                                                              as "lot active"
+  tokenReady         = not lot.awaitingToken                                                                                                                 as "not awaiting fencing token rotation"
+  holdsClear         = lot.activeHoldsCount == 0                                                                                                             as "no active holds"
+  runnable           = tokenReady and holdsClear and lot.tokenFresh                                                                                          as "orthogonally runnable with fresh cached TTL token"
+  positiveItems      = itemCount > 0                                                                                                                         as "ProcessBatch has strictly positive items"
+  amountNonNeg       = amountMinor >= 0                                                                                                                      as "ProcessBatch has non-negative amountMinor"
+  batchNotDup        = not (lot.inFlightItems > 0 and batchAlreadyInFlight)                                                                                  as "processBatchId is not already in flight"
+  withinItemTotals   = lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems + itemCount <= lot.totalItems as "dispatch preserves totalItems conservation"
+  withinAmountTotals = lot.completedAmountMinor + lot.failedAmountMinor + lot.uncertainAmountMinor + lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor + amountMinor <= lot.totalAmountMinor as "dispatch preserves totalAmountMinor conservation"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and lot.totalAmountMinor == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.completedAmountMinor == 0 and lot.failedAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and lot.totalAmountMinor >= 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.inFlightAmountMinor == 0 and lot.pendingBreakpointAmountMinor == 0 and lot.uncertainAmountMinor == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and lot.completedAmountMinor + lot.failedAmountMinor + lot.uncertainAmountMinor + lot.inFlightAmountMinor + lot.pendingBreakpointAmountMinor <= lot.totalAmountMinor and (lot.inFlightItems > 0 or lot.inFlightAmountMinor == 0) and (lot.uncertainItems > 0 or lot.uncertainAmountMinor == 0) and (lot.pendingBreakpointItems > 0 or lot.pendingBreakpointAmountMinor == 0) and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or (lot.pendingBreakpointItems == 0 and lot.pendingBreakpointAmountMinor == 0)))
+
+rules:
+  [LOT_DISP_UNINIT]            IF isUninit
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with LOT_NOT_FOUND
+
+  [LOT_DISP_TERMINAL]          IF isTerminal
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_SUSPENDED_BOTH]         IF isActive and not tokenReady and not holdsClear
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with LOT_SUSPENDED_BOTH_TOKEN_AND_HELD
+
+  [LOT_AWAITING_TOKEN]         IF isActive and not tokenReady and holdsClear
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with LOT_AWAITING_NEW_TOKEN
+
+  [LOT_HELD]                   IF isActive and tokenReady and not holdsClear
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with LOT_HELD
+
+  [LOT_TOKEN_EXPIRED]          IF isActive and tokenReady and holdsClear and not lot.tokenFresh
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with TOKEN_EXPIRED
+
+  [LOT_EMPTY_BATCH]            IF isActive and runnable and not positiveItems
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with EMPTY_PROCESS_BATCH
+
+  [LOT_NEG_AMOUNT]             IF isActive and runnable and positiveItems and not amountNonNeg
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [LOT_DUP_BATCH]              IF isActive and runnable and positiveItems and amountNonNeg and lot.inFlightItems > 0 and batchAlreadyInFlight
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with DUPLICATE_IN_FLIGHT_BATCH
+
+  [LOT_UNKNOWN_EXEC_TOKEN]     IF isActive and runnable and positiveItems and amountNonNeg and batchNotDup and not executionTokenValid
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with UNKNOWN_EXECUTION_TOKEN
+
+  [LOT_OVER_TOTAL]             IF isActive and runnable and positiveItems and amountNonNeg and batchNotDup and executionTokenValid and not withinItemTotals
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with DISPATCH_EXCEEDS_LOT_TOTALS
+
+  [LOT_OVER_AMOUNT_TOTAL]      IF isActive and runnable and positiveItems and amountNonNeg and batchNotDup and executionTokenValid and withinItemTotals and not withinAmountTotals
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with DISPATCH_EXCEEDS_LOT_TOTALS
+
+  [LOT_DISP_ENVELOPE_EXCEEDED] IF isActive and runnable and positiveItems and amountNonNeg and batchNotDup and executionTokenValid and withinItemTotals and withinAmountTotals and not withinEnvelopeBudget
+                               WHEN DispatchProcessBatch
+                               THEN SHALL reject request with ENVELOPE_BUDGET_EXCEEDED
+
+  [LOT_DISPATCHED]             WHILE isActive and runnable and positiveItems and amountNonNeg and batchNotDup and executionTokenValid and withinItemTotals and withinAmountTotals and withinEnvelopeBudget
+                               WHEN DispatchProcessBatch
+                               SHALL emit ProcessBatchDispatched
+                               post:
+                                 lot.lotPhase' = "Active"
+                                 lot.inFlightItems' = lot.inFlightItems + itemCount
+                                 lot.inFlightAmountMinor' = lot.inFlightAmountMinor + amountMinor
+                                 lot.allItemsSettled' = false
+                                 lot.decisionTimedOut' = false

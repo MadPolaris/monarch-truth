@@ -1,0 +1,67 @@
+# @req: REQ-5.3, REQ-5.4
+slice ControlPlane.UnlockBarrierWithExclusions
+
+where:
+  adminOk        = isControlAdmin                                                        as "Road B exclusive to ControlAdmin"
+  auditOk        = auditComplete                                                         as "operatorId, reason, and fenceEvidenceRef non-empty"
+  active         = cp.barrierActive                                                      as "rotation barrier is active"
+  stuckOrEsc     = cp.barrierPhase == "Stuck" or cp.barrierPhase == "Escalated"          as "barrier has reached Stuck or Escalated"
+  matchesPending = newlyExcludedCount > 0 and newlyExcludedCount == cp.pendingAreasCount as "excluded areas match pending unacked areas"
+  withinFloor    = cp.excludedAreasCount + newlyExcludedCount <= cp.maxExcludedAreas     as "cumulative excluded areas within configured floor"
+  isPhysIso      = fenceMode == "PhysicalIsolation"                                      as "Fence Option 1: physical isolation evidence"
+  isOldExpired   = fenceMode == "OldTokensExpired"                                       as "Fence Option 2: machine-checked now > maxIssuedExpiresAt"
+  isNoInFlight   = fenceMode == "ConfirmedNoInFlightAcceptedRisk"                        as "Fence Option 3: confirmed no in-flight and accepted risk"
+  validFenceMode = isPhysIso or isOldExpired or isNoInFlight                             as "known U-3 fence confirmation mode"
+  expiryChecked  = (not isOldExpired) or nowMillis > cp.maxIssuedExpiresAtMillis         as "machine check passes when Fence Option 2 selected"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+
+rules:
+  [CP_UNL_NOT_ADMIN]    IF not adminOk
+                        WHEN UnlockBarrierWithExclusions
+                        THEN SHALL reject request with CONTROL_ADMIN_REQUIRED
+
+  [CP_UNL_NO_AUDIT]     IF adminOk and not auditOk
+                        WHEN UnlockBarrierWithExclusions
+                        THEN SHALL reject request with CONTROL_AUDIT_REQUIRED
+
+  [CP_UNL_NO_BARRIER]   IF adminOk and auditOk and not active
+                        WHEN UnlockBarrierWithExclusions
+                        THEN SHALL reject request with ROTATION_NOT_ACTIVE
+
+  [CP_UNL_NOT_STUCK]    IF adminOk and auditOk and active and not stuckOrEsc
+                        WHEN UnlockBarrierWithExclusions
+                        THEN SHALL reject request with ROTATION_BARRIER_NOT_STUCK_OR_ESCALATED
+
+  [CP_UNL_BAD_SET]      IF adminOk and auditOk and active and stuckOrEsc and not matchesPending
+                        WHEN UnlockBarrierWithExclusions
+                        THEN SHALL reject request with ROTATION_EXCLUSION_SET_MISMATCH
+
+  [CP_UNL_FLOOR_HIT]    IF adminOk and auditOk and active and stuckOrEsc and matchesPending and not withinFloor
+                        WHEN UnlockBarrierWithExclusions
+                        THEN SHALL reject request with ROTATION_EXCLUSION_FLOOR_EXCEEDED
+
+  [CP_UNL_BAD_FENCE]    IF adminOk and auditOk and active and stuckOrEsc and matchesPending and withinFloor and not validFenceMode
+                        WHEN UnlockBarrierWithExclusions
+                        THEN SHALL reject request with ROTATION_INVALID_FENCE_MODE
+
+  [CP_UNL_TOK_ALIVE]    IF adminOk and auditOk and active and stuckOrEsc and matchesPending and withinFloor and validFenceMode and not expiryChecked
+                        WHEN UnlockBarrierWithExclusions
+                        THEN SHALL reject request with ROTATION_OLD_TOKENS_NOT_EXPIRED
+
+  [CP_UNL_COMMITTED]    WHILE adminOk and auditOk and active and stuckOrEsc and matchesPending and withinFloor and validFenceMode and expiryChecked
+                        WHEN UnlockBarrierWithExclusions
+                        SHALL emit RotationBarrierUnlockedManually
+                        post:
+                          cp.currentGen' = cp.targetGen
+                          cp.barrierActive' = false
+                          cp.barrierPhase' = "None"
+                          cp.barrierDriverActive' = false
+                          cp.pendingAreasCount' = 0
+                          cp.excludedAreasCount' = cp.excludedAreasCount + newlyExcludedCount
+                          cp.exclusionState' = "HasExcluded"

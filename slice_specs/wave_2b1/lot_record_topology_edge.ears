@@ -1,0 +1,101 @@
+# @req: REQ-3.7, REQ-3.8, REQ-4.2
+# Phase 1 boundary note: LOT_TOPO_JOIN models single-active-fork full sibling convergence
+# (waitingJoinCount == activeBranchCount >= 2 -> activeBranchCount' = 1, waitingJoinCount' = 0; F-11).
+slice Lot.RecordTopologyEdge
+
+where:
+  isUninit             = lot.lotPhase == "Uninitialized"                                as "lot not initialized"
+  isTerminal           = lot.lotPhase == "Terminal"                                     as "lot already terminal"
+  isActive             = lot.lotPhase == "Active"                                       as "lot active"
+  isSplit              = edgeKind == "Split"                                            as "split or fork edge"
+  isJoinWait           = edgeKind == "JoinWait"                                         as "branch arrived at join barrier awaiting siblings"
+  isJoin               = edgeKind == "Join"                                             as "all sibling branches joined"
+  isRework             = edgeKind == "ReworkLoop"                                       as "rework loop back to upstream reversible node"
+  allSiblingsArrived   = lot.waitingJoinCount > 0 and lot.waitingJoinCount == lot.activeBranchCount as "all forked sibling branches have arrived at the join barrier"
+  joinClosesToTerminal = not lot.awaitingToken and lot.holdKind == "None" and lot.allItemsSettled as "all items terminally settled with zero holds/token waits; completing join closes lot"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or lot.pendingBreakpointItems == 0))
+  [AX-LOT-JOIN]  ALWAYS (lot.waitingJoinCount >= 0 and lot.activeBranchCount >= 0 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2))
+
+rules:
+  [LOT_TOPO_UNINIT]            IF isUninit
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with LOT_NOT_FOUND
+
+  [LOT_TOPO_TERMINAL]          IF isTerminal
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_TOPO_CONS_BROKEN]       IF isActive and not conservationPreserved
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [LOT_TOPO_REWORK_IRREV]      IF isActive and conservationPreserved and isRework and not nodeReversible
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with ROUTE_REWORK_FORBIDDEN_ON_IRREVERSIBLE_NODE
+
+  [LOT_TOPO_SPLIT_NONPOS]      IF isActive and conservationPreserved and isSplit and addedBranches <= 0
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_TOPO_JOIN_WAIT_NO_FORK] IF isActive and conservationPreserved and isJoinWait and lot.activeBranchCount <= 1
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_TOPO_JOIN_WAIT_FULL]    IF isActive and conservationPreserved and isJoinWait and lot.activeBranchCount > 1 and lot.waitingJoinCount >= lot.activeBranchCount
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_TOPO_JOIN_NO_WAIT]      IF isActive and conservationPreserved and isJoin and lot.waitingJoinCount == 0
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_TOPO_JOIN_INCOMPLETE]   IF isActive and conservationPreserved and isJoin and lot.waitingJoinCount > 0 and lot.waitingJoinCount < lot.activeBranchCount
+                               WHEN RecordTopologyEdge
+                               THEN SHALL reject request with INVALID_STATE
+
+  [LOT_TOPO_SPLIT]             WHILE isActive and conservationPreserved and isSplit and addedBranches > 0
+                               WHEN RecordTopologyEdge
+                               SHALL emit LotSplit
+                               post:
+                                 lot.activeBranchCount' = lot.activeBranchCount + addedBranches
+                                 lot.waitingJoinCount' = lot.waitingJoinCount
+
+  [LOT_TOPO_JOIN_WAIT]         WHILE isActive and conservationPreserved and isJoinWait and lot.activeBranchCount > 1 and lot.waitingJoinCount < lot.activeBranchCount
+                               WHEN RecordTopologyEdge
+                               SHALL emit LotJoinWaitRecorded
+                               post:
+                                 lot.activeBranchCount' = lot.activeBranchCount
+                                 lot.waitingJoinCount' = lot.waitingJoinCount + 1
+
+  [LOT_TOPO_JOIN_TERM_CLOSE]   WHILE isActive and conservationPreserved and isJoin and allSiblingsArrived and joinClosesToTerminal
+                               WHEN RecordTopologyEdge
+                               SHALL emit LotJoined
+                               post:
+                                 lot.lotPhase' = "Terminal"
+                                 lot.tokenFresh' = false
+                                 lot.activeBranchCount' = 0
+                                 lot.waitingJoinCount' = 0
+                                 lot.stepToNextOutcomeArmed' = false
+                                 lot.decisionPending' = false
+                                 lot.decisionTimerActive' = false
+                                 lot.decisionTimedOut' = false
+                                 lot.allItemsSettled' = true
+
+  [LOT_TOPO_JOIN]              WHILE isActive and conservationPreserved and isJoin and allSiblingsArrived and not joinClosesToTerminal
+                               WHEN RecordTopologyEdge
+                               SHALL emit LotJoined
+                               post:
+                                 lot.lotPhase' = "Active"
+                                 lot.activeBranchCount' = 1
+                                 lot.waitingJoinCount' = 0
+
+  [LOT_TOPO_REWORK]            WHILE isActive and conservationPreserved and isRework and nodeReversible
+                               WHEN RecordTopologyEdge
+                               SHALL emit LotReworkLooped
+                               post:
+                                 lot.activeBranchCount' = lot.activeBranchCount
+                                 lot.waitingJoinCount' = lot.waitingJoinCount

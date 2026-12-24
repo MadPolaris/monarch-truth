@@ -1,0 +1,79 @@
+# @req: REQ-3.9, REQ-3.10
+slice ControlPlane.BreakpointWaitTimerTick
+
+where:
+  active       = cp.bpWaitTracked                  as "wait entry still parked (never auto-released)"
+  atNone       = cp.bpWaitLevel == "None"          as "awaiting 15m reminder threshold"
+  atRemind     = cp.bpWaitLevel == "Remind15m"     as "awaiting 60m escalation threshold"
+  atEscalated  = cp.bpWaitLevel == "Escalated60m"  as "already escalated to ops"
+  beforeRemind = elapsedStage == "BeforeRemind"    as "elapsed time below reminder threshold"
+  remindOnly   = elapsedStage == "RemindReached"   as "elapsed time reached reminder threshold but below escalation threshold"
+  escalateDue  = elapsedStage == "EscalateReached" as "elapsed time reached escalation threshold"
+
+axioms:
+  [AX-CP-BP-TIMER] ALWAYS ((not cp.bpWaitTracked and not cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel != "Escalated60m" and cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel == "Escalated60m" and not cp.bpWaitTimerActive))
+
+rules:
+  [CP_BPTICK_NOT_TRACKED]    WHILE not active
+                             WHEN BreakpointWaitTimerTick
+                             SHALL succeed-empty
+                             post:
+                               cp.bpWaitTracked' = false
+                               cp.bpWaitTimerActive' = false
+                               cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_BPTICK_ALREADY_60M]    WHILE active and atEscalated
+                             WHEN BreakpointWaitTimerTick
+                             SHALL succeed-empty
+                             post:
+                               cp.bpWaitTracked' = true
+                               cp.bpWaitTimerActive' = false
+                               cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_BPTICK_SKEW_15M]       WHILE active and atNone and beforeRemind
+                             WHEN BreakpointWaitTimerTick
+                             SHALL succeed-empty
+                             post:
+                               cp.bpWaitTracked' = true
+                               cp.bpWaitTimerActive' = true
+                               cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_BPTICK_SKEW_60M_EARLY] WHILE active and atRemind and beforeRemind
+                             WHEN BreakpointWaitTimerTick
+                             SHALL succeed-empty
+                             post:
+                               cp.bpWaitTracked' = true
+                               cp.bpWaitTimerActive' = true
+                               cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_BPTICK_SKEW_60M]       WHILE active and atRemind and remindOnly
+                             WHEN BreakpointWaitTimerTick
+                             SHALL succeed-empty
+                             post:
+                               cp.bpWaitTracked' = true
+                               cp.bpWaitTimerActive' = true
+                               cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_BPTICK_REMIND_15M]     WHILE active and atNone and remindOnly
+                             WHEN BreakpointWaitTimerTick
+                             SHALL emit BreakpointWaitEscalated
+                             post:
+                               cp.bpWaitTracked' = true
+                               cp.bpWaitTimerActive' = true
+                               cp.bpWaitLevel' = "Remind15m"
+
+  [CP_BPTICK_DIRECT_60M]     WHILE active and atNone and escalateDue
+                             WHEN BreakpointWaitTimerTick
+                             SHALL emit BreakpointWaitEscalated
+                             post:
+                               cp.bpWaitTracked' = true
+                               cp.bpWaitTimerActive' = false
+                               cp.bpWaitLevel' = "Escalated60m"
+
+  [CP_BPTICK_OPS_60M]        WHILE active and atRemind and escalateDue
+                             WHEN BreakpointWaitTimerTick
+                             SHALL emit BreakpointWaitEscalated
+                             post:
+                               cp.bpWaitTracked' = true
+                               cp.bpWaitTimerActive' = false
+                               cp.bpWaitLevel' = "Escalated60m"

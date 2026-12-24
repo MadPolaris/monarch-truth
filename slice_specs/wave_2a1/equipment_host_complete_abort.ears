@@ -1,0 +1,38 @@
+# @req: REQ-6.2
+slice EquipmentHost.CompleteAbort
+
+where:
+  currentAbort = host.execState == "Aborting" and host.inFlightHookActive and hookEpoch == host.transitionEpoch as "matches live in-flight abort hook"
+
+axioms:
+  [AX-EH-CABORT-1] ALWAYS (host.execState == "Idle" or host.occupancy == "Occupied")
+  [AX-EH-CABORT-2] ALWAYS ((not host.inFlightHookActive) or host.execState == "Aborting")
+
+rules:
+  [CABORT_STALE]  WHILE not currentAbort
+                  WHEN CompleteAbort
+                  SHALL succeed-empty
+                  post:
+                    host.execState' = host.execState
+                    host.occupancy' = host.occupancy
+                    host.inFlightHookActive' = host.inFlightHookActive
+
+  [CABORT_FAILED] WHILE currentAbort and not hookSucceeded
+                  WHEN CompleteAbort
+                  SHALL emit AbortFailed
+                  post:
+                    host.execState' = "Aborting"
+                    host.occupancy' = "Occupied"
+                    host.inFlightHookActive' = false
+                    host.verificationRequired' = true
+                    host.keepAliveAlert' = true
+                    host.transitionEpoch' = host.transitionEpoch + 1
+
+  [CABORT_DONE]   WHILE currentAbort and hookSucceeded
+                  WHEN CompleteAbort
+                  SHALL emit ProcessingCompletedRecorded
+                  post:
+                    host.execState' = "Idle"
+                    host.occupancy' = "StoppedAwaitingUnload"
+                    host.inFlightHookActive' = false
+                    host.outboxEnqueued' = true

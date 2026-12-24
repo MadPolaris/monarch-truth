@@ -1,0 +1,45 @@
+# @req: REQ-3.10, REQ-5.1
+slice ControlPlane.UpsertBreakpointPolicy
+
+where:
+  authOk    = roleAllowed                                    as "caller is ControlOperator or ControlAdmin"
+  auditOk   = auditComplete                                  as "non-empty operatorId and reason supplied"
+  scoped    = isLotNodesScope                                as "scope is LotNodesScope (forbids production global single-step)"
+  hasLots   = lotIdsNonEmpty                                 as "lotIds set is non-empty"
+  hasNodes  = targetNodesNonEmpty                            as "targetNodes set is non-empty"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+
+rules:
+  [CP_BP_UP_DENIED]   IF not authOk
+                      WHEN UpsertBreakpointPolicy
+                      THEN SHALL reject request with CONTROL_PERMISSION_DENIED
+
+  [CP_BP_UP_NO_AUDIT] IF authOk and not auditOk
+                      WHEN UpsertBreakpointPolicy
+                      THEN SHALL reject request with CONTROL_AUDIT_REQUIRED
+
+  [CP_BP_UP_GLOBAL]   IF authOk and auditOk and not scoped
+                      WHEN UpsertBreakpointPolicy
+                      THEN SHALL reject request with BREAKPOINT_GLOBAL_SCOPE_FORBIDDEN
+
+  [CP_BP_UP_NO_LOTS]  IF authOk and auditOk and scoped and not hasLots
+                      WHEN UpsertBreakpointPolicy
+                      THEN SHALL reject request with BREAKPOINT_EMPTY_LOT_SCOPE
+
+  [CP_BP_UP_NO_NODES] IF authOk and auditOk and scoped and hasLots and not hasNodes
+                      WHEN UpsertBreakpointPolicy
+                      THEN SHALL reject request with BREAKPOINT_EMPTY_NODE_SCOPE
+
+  [CP_BP_UPSERTED]    WHILE authOk and auditOk and scoped and hasLots and hasNodes
+                      WHEN UpsertBreakpointPolicy
+                      SHALL emit BreakpointPolicyUpserted
+                      post:
+                        cp.currentGen' = cp.currentGen
+                        cp.barrierActive' = cp.barrierActive
+                        cp.barrierPhase' = cp.barrierPhase

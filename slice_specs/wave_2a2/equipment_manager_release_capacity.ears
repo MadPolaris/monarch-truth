@@ -1,0 +1,94 @@
+# @req: REQ-6.2
+slice EquipmentManager.ReleaseCapacity
+
+where:
+  existsInFlight   = batchInFlight and area.inFlightCount > 0                                    as "areaBatchId exists in in-flight ledger"
+  validAmount      = itemCount > 0 and byteSize > 0 and itemCount <= area.usedItems and byteSize <= area.usedBytes as "exact release fits used capacity"
+  reconcileBad     = reconcileUnstarted and not batchHeld                                        as "reconcileUnstarted called on non-held batch"
+  canReleaseNormal = (not reconcileUnstarted) and (not batchHeld) and area.inFlightCount > area.heldVerificationCount as "releasing normal unheld in-flight batch"
+  canReleaseHeld   = batchHeld and area.heldVerificationCount > 0                                as "releasing held batch via ConfirmedNotStarted reconcile or physical departure after ConfirmedStoppedAwaitingUnload"
+  inconsistentHeld = (batchHeld and area.heldVerificationCount == 0) or ((not reconcileUnstarted) and (not batchHeld) and area.inFlightCount <= area.heldVerificationCount) as "ledger count precondition inconsistent"
+  lastHeld         = area.heldVerificationCount == 1                                             as "releasing last verification-held batch"
+  lastInFlight     = area.inFlightCount == 1                                                     as "releasing last in-flight batch"
+  hasQueued        = area.queuedCount > 0                                                        as "queued batches remain waiting"
+
+axioms:
+  [AX-EM-FANOUT] ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-CAP]    ALWAYS (area.usedItems >= 0 and area.usedItems <= area.maxItems and area.usedBytes >= 0 and area.usedBytes <= area.maxBytes)
+  [AX-EM-COUNTS] ALWAYS (area.queuedCount >= 0 and area.inFlightCount >= 0 and area.heldVerificationCount >= 0 and area.heldVerificationCount <= area.inFlightCount and area.pendingHostAcks >= 0)
+
+rules:
+  [EM_REL_UNKNOWN]       IF not existsInFlight or not validAmount or inconsistentHeld
+                         WHEN ReleaseCapacity
+                         THEN SHALL reject request with AREA_BATCH_NOT_IN_FLIGHT
+
+  [EM_REL_NOT_HELD]      IF existsInFlight and validAmount and not inconsistentHeld and reconcileBad
+                         WHEN ReleaseCapacity
+                         THEN SHALL reject request with AREA_BATCH_NOT_HELD
+
+  [EM_REL_NORMAL_EMPTY]  WHILE existsInFlight and validAmount and canReleaseNormal and lastInFlight and not hasQueued
+                         WHEN ReleaseCapacity
+                         SHALL emit AreaCapacityReleased
+                         post:
+                           area.usedItems' = area.usedItems - itemCount
+                           area.usedBytes' = area.usedBytes - byteSize
+                           area.inFlightCount' = area.inFlightCount - 1
+                           area.occupancyMode' = "Empty"
+
+  [EM_REL_NORMAL_QUEUED] WHILE existsInFlight and validAmount and canReleaseNormal and lastInFlight and hasQueued
+                         WHEN ReleaseCapacity
+                         SHALL emit AreaCapacityReleased
+                         post:
+                           area.usedItems' = area.usedItems - itemCount
+                           area.usedBytes' = area.usedBytes - byteSize
+                           area.inFlightCount' = area.inFlightCount - 1
+                           area.occupancyMode' = "QueuedOnly"
+
+  [EM_REL_NORMAL_MORE]   WHILE existsInFlight and validAmount and canReleaseNormal and not lastInFlight
+                         WHEN ReleaseCapacity
+                         SHALL emit AreaCapacityReleased
+                         post:
+                           area.usedItems' = area.usedItems - itemCount
+                           area.usedBytes' = area.usedBytes - byteSize
+                           area.inFlightCount' = area.inFlightCount - 1
+                           area.occupancyMode' = area.occupancyMode
+
+  [EM_RECON_TO_EMPTY]    WHILE existsInFlight and validAmount and canReleaseHeld and lastHeld and lastInFlight and not hasQueued
+                         WHEN ReleaseCapacity
+                         SHALL emit AreaCapacityReleased
+                         post:
+                           area.usedItems' = area.usedItems - itemCount
+                           area.usedBytes' = area.usedBytes - byteSize
+                           area.inFlightCount' = area.inFlightCount - 1
+                           area.heldVerificationCount' = area.heldVerificationCount - 1
+                           area.occupancyMode' = "Empty"
+
+  [EM_RECON_TO_QUEUED]   WHILE existsInFlight and validAmount and canReleaseHeld and lastHeld and lastInFlight and hasQueued
+                         WHEN ReleaseCapacity
+                         SHALL emit AreaCapacityReleased
+                         post:
+                           area.usedItems' = area.usedItems - itemCount
+                           area.usedBytes' = area.usedBytes - byteSize
+                           area.inFlightCount' = area.inFlightCount - 1
+                           area.heldVerificationCount' = area.heldVerificationCount - 1
+                           area.occupancyMode' = "QueuedOnly"
+
+  [EM_RECON_TO_INFLIGHT] WHILE existsInFlight and validAmount and canReleaseHeld and lastHeld and not lastInFlight
+                         WHEN ReleaseCapacity
+                         SHALL emit AreaCapacityReleased
+                         post:
+                           area.usedItems' = area.usedItems - itemCount
+                           area.usedBytes' = area.usedBytes - byteSize
+                           area.inFlightCount' = area.inFlightCount - 1
+                           area.heldVerificationCount' = area.heldVerificationCount - 1
+                           area.occupancyMode' = "InFlightActive"
+
+  [EM_RECON_MORE_HELD]   WHILE existsInFlight and validAmount and canReleaseHeld and not lastHeld
+                         WHEN ReleaseCapacity
+                         SHALL emit AreaCapacityReleased
+                         post:
+                           area.usedItems' = area.usedItems - itemCount
+                           area.usedBytes' = area.usedBytes - byteSize
+                           area.inFlightCount' = area.inFlightCount - 1
+                           area.heldVerificationCount' = area.heldVerificationCount - 1
+                           area.occupancyMode' = "HeldForVerification"

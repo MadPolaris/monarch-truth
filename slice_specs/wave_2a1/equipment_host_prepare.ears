@@ -1,0 +1,69 @@
+# @req: REQ-5.4, REQ-5.5, REQ-6.2
+slice EquipmentHost.Prepare
+
+where:
+  capOk           = capabilitySupported                                    as "behavior supports Prepare"
+  readyToAccept   = not host.passivating                                   as "host is not currently passivating"
+  execIdle        = host.execState == "Idle"                               as "executionState is Idle"
+  occAvailable    = host.occupancy == "Available"                          as "occupancyPhase is Available"
+  proofOk         = tokenProofValid                                        as "TOK|v1 signature valid"
+  tokenFresh      = tokenNotExpired                                        as "TOK|v1 token not expired"
+  lotScopeOk      = tokenLotScoped                                         as "advance command carries LotTokenScope"
+  genExact        = tokenGen == host.authGen                               as "TOK|v1 generation equals authoritative generation"
+  genFuture       = tokenGen > host.authGen                                as "TOK|v1 generation ahead of authoritative generation"
+  payloadOk       = payloadWithinLimit                                     as "P4 EncodedPayload within configured byte ceiling"
+
+axioms:
+  [AX-EH-PREP-1] ALWAYS (host.execState == "Idle" or host.occupancy == "Occupied")
+
+rules:
+  [PREP_NO_CAP]      IF not capOk
+                     WHEN Prepare
+                     THEN SHALL reject request with CAPABILITY_NOT_SUPPORTED
+
+  [PREP_PASSIVATING] IF capOk and not readyToAccept
+                     WHEN Prepare
+                     THEN SHALL reject request with HOST_PASSIVATION_IN_PROGRESS
+
+  [PREP_NOT_IDLE]    IF capOk and readyToAccept and not execIdle
+                     WHEN Prepare
+                     THEN SHALL reject request with INVALID_STATE
+
+  [PREP_NOT_AVAIL]   IF capOk and readyToAccept and execIdle and not occAvailable
+                     WHEN Prepare
+                     THEN SHALL reject request with HOST_OCCUPANCY_NOT_AVAILABLE
+
+  [PREP_BAD_PROOF]   IF capOk and readyToAccept and execIdle and occAvailable and not proofOk
+                     WHEN Prepare
+                     THEN SHALL reject request with INVALID_ISSUER_PROOF
+
+  [PREP_EXPIRED]     IF capOk and readyToAccept and execIdle and occAvailable and proofOk and not tokenFresh
+                     WHEN Prepare
+                     THEN SHALL reject request with TOKEN_EXPIRED
+
+  [PREP_OPS_FORBID]  IF capOk and readyToAccept and execIdle and occAvailable and proofOk and tokenFresh and not lotScopeOk
+                     WHEN Prepare
+                     THEN SHALL reject request with TOKEN_LOT_SCOPE_REQUIRED
+
+  [PREP_FUTURE_GEN]  IF capOk and readyToAccept and execIdle and occAvailable and proofOk and tokenFresh and lotScopeOk and genFuture
+                     WHEN Prepare
+                     THEN SHALL reject request with TOKEN_FUTURE_GENERATION
+
+  [PREP_STALE_GEN]   IF capOk and readyToAccept and execIdle and occAvailable and proofOk and tokenFresh and lotScopeOk and tokenGen < host.authGen
+                     WHEN Prepare
+                     THEN SHALL reject request with TOKEN_STALE_GENERATION
+
+  [PREP_BIG_PAYLOAD] IF capOk and readyToAccept and execIdle and occAvailable and proofOk and tokenFresh and lotScopeOk and genExact and not payloadOk
+                     WHEN Prepare
+                     THEN SHALL reject request with PAYLOAD_TOO_LARGE
+
+  [PREP_ADMITTED]    WHILE capOk and readyToAccept and execIdle and occAvailable and proofOk and tokenFresh and lotScopeOk and genExact and payloadOk
+                     WHEN Prepare
+                     SHALL emit PrepareRequested
+                     post:
+                       host.execState' = "Preparing"
+                       host.occupancy' = "Occupied"
+                       host.taskRunEpoch' = host.taskRunEpoch + 1
+                       host.epochValid' = true
+                       host.transitionEpoch' = host.transitionEpoch + 1
+                       host.authGen' = host.authGen

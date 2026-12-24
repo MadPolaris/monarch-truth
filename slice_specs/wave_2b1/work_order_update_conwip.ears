@@ -1,0 +1,210 @@
+# @req: REQ-3.4, REQ-3.6, REQ-3.10
+# R-14 full-dimension guards: item + amountMinor + byte CONWIP conservation, all-dimension zero-delta no-op,
+# and dual-dimension (items & bytes) CONWIP unblock condition.
+slice WorkOrder.UpdateConwip
+
+where:
+  isUninit           = wo.phase == "Uninitialized"                                                                      as "work order not activated"
+  isActive           = wo.phase == "Active"                                                                             as "work order active"
+  isHeld             = wo.phase == "Held"                                                                               as "work order held"
+  isTerminal         = wo.phase == "Terminal"                                                                           as "work order already terminal"
+  isTombstoned       = wo.phase == "Tombstoned"                                                                         as "work order already tombstoned"
+  liveOrder          = isActive or isHeld                                                                               as "work order in mutable live phase"
+  zeroItemDelta      = deltaInFlight == 0 and deltaUncertainHeld == 0 and deltaPendingBreakpoint == 0 and deltaCompleted == 0 and deltaFailed == 0 as "all five item conservation bucket deltas are zero"
+  zeroAmtDelta       = deltaInFlightAmountMinor == 0 and deltaUncertainHeldAmountMinor == 0 and deltaPendingBreakpointAmountMinor == 0 and deltaCompletedAmountMinor == 0 and deltaFailedAmountMinor == 0 as "all five amount conservation bucket deltas are zero"
+  zeroDelta          = zeroItemDelta and zeroAmtDelta and deltaActiveWipBytes == 0                                      as "all eleven item, amount, and byte deltas are zero"
+  nextInFlight       = wo.inFlightItems + deltaInFlight                                                                 as "resulting in-flight items"
+  nextUncertain      = wo.uncertainHeldItems + deltaUncertainHeld                                                       as "resulting uncertain-held items"
+  nextPendingBp      = wo.pendingBreakpointItems + deltaPendingBreakpoint                                               as "resulting pending-breakpoint items"
+  nextCompleted      = wo.completedItems + deltaCompleted                                                               as "resulting completed items"
+  nextFailed         = wo.failedItems + deltaFailed                                                                     as "resulting failed items"
+  terminalMono       = deltaCompleted >= 0 and deltaFailed >= 0                                                         as "terminal counters completedItems and failedItems are strictly non-decreasing"
+  wipNonNeg          = nextInFlight >= 0 and nextUncertain >= 0 and nextPendingBp >= 0                                  as "all three active WIP item buckets remain non-negative"
+  conserved          = deltaInFlight + deltaUncertainHeld + deltaPendingBreakpoint + deltaCompleted + deltaFailed == 0  as "dispatched item conservation sum delta is zero"
+  itemsValid         = terminalMono and wipNonNeg and conserved                                                         as "all item conservation checks pass"
+  nextInFlightAmt    = wo.inFlightAmountMinor + deltaInFlightAmountMinor                                                as "resulting in-flight amountMinor"
+  nextUncertainAmt   = wo.uncertainHeldAmountMinor + deltaUncertainHeldAmountMinor                                      as "resulting uncertain-held amountMinor"
+  nextPendingBpAmt   = wo.pendingBreakpointAmountMinor + deltaPendingBreakpointAmountMinor                              as "resulting pending-breakpoint amountMinor"
+  nextCompletedAmt   = wo.completedAmountMinor + deltaCompletedAmountMinor                                              as "resulting completed amountMinor"
+  nextFailedAmt      = wo.failedAmountMinor + deltaFailedAmountMinor                                                    as "resulting failed amountMinor"
+  amtTerminalMono    = deltaCompletedAmountMinor >= 0 and deltaFailedAmountMinor >= 0                                   as "terminal counters completedAmountMinor and failedAmountMinor are strictly non-decreasing"
+  amtWipNonNeg       = nextInFlightAmt >= 0 and nextUncertainAmt >= 0 and nextPendingBpAmt >= 0                         as "all three active WIP amount buckets remain non-negative"
+  amtConserved       = deltaInFlightAmountMinor + deltaUncertainHeldAmountMinor + deltaPendingBreakpointAmountMinor + deltaCompletedAmountMinor + deltaFailedAmountMinor == 0 as "dispatched amount conservation sum delta is zero"
+  amtValid           = amtTerminalMono and amtWipNonNeg and amtConserved                                                as "all amount conservation checks pass"
+  nextActiveWipBytes = wo.activeWipBytes + deltaActiveWipBytes                                                          as "resulting active WIP bytes"
+  bytesValid         = deltaActiveWipBytes <= 0 and nextActiveWipBytes >= 0                                             as "byte delta is non-positive and does not underflow activeWipBytes"
+  allValid           = itemsValid and amtValid and bytesValid                                                           as "item, amount, and byte conservation checks all pass"
+  nextActiveWip      = nextInFlight + nextUncertain + nextPendingBp                                                     as "new CONWIP active WIP items including pendingBreakpoint"
+  wipDecreased       = nextActiveWip < wo.activeWipItems or nextActiveWipBytes < wo.activeWipBytes                      as "at least one CONWIP WIP dimension strictly decreased"
+  byteConwipClear    = not wo.maxInFlightBytesEnabled or nextActiveWipBytes < wo.maxInFlightBytes                       as "byte CONWIP ceiling is disabled or strictly has headroom"
+  clearsConwipBlk    = wo.feederBlockedBy == "Conwip" and wipDecreased and nextActiveWip < wo.maxInFlightItems and byteConwipClear as "both item and byte CONWIP ceilings have headroom after WIP release"
+
+axioms:
+  [AX-WO-PHASE-SYNC] ALWAYS ((wo.phase == "Uninitialized" and not wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0 and wo.activeWipBytes == 0) or ((wo.phase == "Active" or wo.phase == "Held") and wo.recordExists and not wo.tombstoned and not wo.tombstoneTimerActive) or (wo.phase == "Terminal" and wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and wo.activeWipItems == 0) or (wo.phase == "Tombstoned" and not wo.recordExists and wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0))
+  [AX-WO-CONWIP]     ALWAYS (wo.activeWipItems == wo.inFlightItems + wo.uncertainHeldItems + wo.pendingBreakpointItems and wo.maxInFlightItems >= 1 and wo.activeWipItems <= wo.maxInFlightItems and wo.maxInFlightBytes >= 1 and (not wo.maxInFlightBytesEnabled or wo.activeWipBytes <= wo.maxInFlightBytes))
+  [AX-WO-SCAN-EQ]    ALWAYS (wo.scannedItems == wo.dispatchedItems + wo.businessRejectedItems and wo.dispatchedItems == wo.completedItems + wo.failedItems + wo.inFlightItems + wo.uncertainHeldItems + wo.pendingBreakpointItems and wo.scannedAmountMinor == wo.dispatchedAmountMinor + wo.businessRejectedAmountMinor and wo.dispatchedAmountMinor == wo.completedAmountMinor + wo.failedAmountMinor + wo.inFlightAmountMinor + wo.uncertainHeldAmountMinor + wo.pendingBreakpointAmountMinor and (not wo.hasTotalRegisteredItems or wo.scannedItems <= wo.totalRegisteredItems) and (not wo.hasTotalRegisteredAmountMinor or wo.scannedAmountMinor <= wo.totalRegisteredAmountMinor))
+
+rules:
+  [WO_CONWIP_UNINIT]              IF isUninit
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with WORKORDER_NOT_ACTIVE
+
+  [WO_CONWIP_TERMINAL]            IF isTerminal
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with INVALID_STATE
+
+  [WO_CONWIP_TOMBSTONED]          IF isTombstoned
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with INVALID_STATE
+
+  [WO_CONWIP_NEG_COMPLETED_ACT]   IF isActive and countsTowardConservation and deltaCompleted < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_COMPLETED_HLD]   IF isHeld and countsTowardConservation and deltaCompleted < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_FAILED_ACT]      IF isActive and countsTowardConservation and deltaCompleted >= 0 and deltaFailed < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_FAILED_HLD]      IF isHeld and countsTowardConservation and deltaCompleted >= 0 and deltaFailed < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_INFLIGHT_ACT]    IF isActive and countsTowardConservation and terminalMono and nextInFlight < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_INFLIGHT_HLD]    IF isHeld and countsTowardConservation and terminalMono and nextInFlight < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_UNCERTAIN_ACT]   IF isActive and countsTowardConservation and terminalMono and nextInFlight >= 0 and nextUncertain < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_UNCERTAIN_HLD]   IF isHeld and countsTowardConservation and terminalMono and nextInFlight >= 0 and nextUncertain < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_PENDING_BP_ACT]  IF isActive and countsTowardConservation and terminalMono and nextInFlight >= 0 and nextUncertain >= 0 and nextPendingBp < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_PENDING_BP_HLD]  IF isHeld and countsTowardConservation and terminalMono and nextInFlight >= 0 and nextUncertain >= 0 and nextPendingBp < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_SUM_BROKEN_ACT]      IF isActive and countsTowardConservation and terminalMono and wipNonNeg and not conserved
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_SUM_BROKEN_HLD]      IF isHeld and countsTowardConservation and terminalMono and wipNonNeg and not conserved
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_COMPLETED_AMT]   IF liveOrder and countsTowardConservation and itemsValid and deltaCompletedAmountMinor < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_FAILED_AMT]      IF liveOrder and countsTowardConservation and itemsValid and deltaCompletedAmountMinor >= 0 and deltaFailedAmountMinor < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_INFLIGHT_AMT]    IF liveOrder and countsTowardConservation and itemsValid and amtTerminalMono and nextInFlightAmt < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_UNCERTAIN_AMT]   IF liveOrder and countsTowardConservation and itemsValid and amtTerminalMono and nextInFlightAmt >= 0 and nextUncertainAmt < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_PENDING_BP_AMT]  IF liveOrder and countsTowardConservation and itemsValid and amtTerminalMono and nextInFlightAmt >= 0 and nextUncertainAmt >= 0 and nextPendingBpAmt < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_AMT_SUM_BROKEN]      IF liveOrder and countsTowardConservation and itemsValid and amtTerminalMono and amtWipNonNeg and not amtConserved
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_POS_BYTES]           IF liveOrder and countsTowardConservation and itemsValid and amtValid and deltaActiveWipBytes > 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_NEG_BYTES]           IF liveOrder and countsTowardConservation and itemsValid and amtValid and deltaActiveWipBytes <= 0 and nextActiveWipBytes < 0
+                                  WHEN UpdateConwip
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [WO_CONWIP_FORK_SIDE_NOOP]      WHILE liveOrder and not countsTowardConservation
+                                  WHEN UpdateConwip
+                                  SHALL succeed-empty
+                                  post:
+                                    wo.inFlightItems' = wo.inFlightItems
+                                    wo.uncertainHeldItems' = wo.uncertainHeldItems
+                                    wo.pendingBreakpointItems' = wo.pendingBreakpointItems
+                                    wo.completedItems' = wo.completedItems
+                                    wo.failedItems' = wo.failedItems
+                                    wo.activeWipItems' = wo.activeWipItems
+                                    wo.inFlightAmountMinor' = wo.inFlightAmountMinor
+                                    wo.uncertainHeldAmountMinor' = wo.uncertainHeldAmountMinor
+                                    wo.pendingBreakpointAmountMinor' = wo.pendingBreakpointAmountMinor
+                                    wo.completedAmountMinor' = wo.completedAmountMinor
+                                    wo.failedAmountMinor' = wo.failedAmountMinor
+                                    wo.activeWipBytes' = wo.activeWipBytes
+                                    wo.feederBlockedBy' = wo.feederBlockedBy
+
+  [WO_CONWIP_ZERO_DELTA_NOOP]     WHILE liveOrder and countsTowardConservation and zeroDelta
+                                  WHEN UpdateConwip
+                                  SHALL succeed-empty
+                                  post:
+                                    wo.inFlightItems' = wo.inFlightItems
+                                    wo.uncertainHeldItems' = wo.uncertainHeldItems
+                                    wo.pendingBreakpointItems' = wo.pendingBreakpointItems
+                                    wo.completedItems' = wo.completedItems
+                                    wo.failedItems' = wo.failedItems
+                                    wo.activeWipItems' = wo.activeWipItems
+                                    wo.inFlightAmountMinor' = wo.inFlightAmountMinor
+                                    wo.uncertainHeldAmountMinor' = wo.uncertainHeldAmountMinor
+                                    wo.pendingBreakpointAmountMinor' = wo.pendingBreakpointAmountMinor
+                                    wo.completedAmountMinor' = wo.completedAmountMinor
+                                    wo.failedAmountMinor' = wo.failedAmountMinor
+                                    wo.activeWipBytes' = wo.activeWipBytes
+                                    wo.feederBlockedBy' = wo.feederBlockedBy
+
+  [WO_CONWIP_UPDATED_UNBLK]       WHILE liveOrder and countsTowardConservation and not zeroDelta and allValid and clearsConwipBlk
+                                  WHEN UpdateConwip
+                                  SHALL emit WorkOrderConwipUpdated
+                                  post:
+                                    wo.inFlightItems' = nextInFlight
+                                    wo.uncertainHeldItems' = nextUncertain
+                                    wo.pendingBreakpointItems' = nextPendingBp
+                                    wo.completedItems' = nextCompleted
+                                    wo.failedItems' = nextFailed
+                                    wo.activeWipItems' = nextActiveWip
+                                    wo.inFlightAmountMinor' = nextInFlightAmt
+                                    wo.uncertainHeldAmountMinor' = nextUncertainAmt
+                                    wo.pendingBreakpointAmountMinor' = nextPendingBpAmt
+                                    wo.completedAmountMinor' = nextCompletedAmt
+                                    wo.failedAmountMinor' = nextFailedAmt
+                                    wo.activeWipBytes' = nextActiveWipBytes
+                                    wo.feederBlockedBy' = "None"
+
+  [WO_CONWIP_UPDATED_KEEP]        WHILE liveOrder and countsTowardConservation and not zeroDelta and allValid and not clearsConwipBlk
+                                  WHEN UpdateConwip
+                                  SHALL emit WorkOrderConwipUpdated
+                                  post:
+                                    wo.inFlightItems' = nextInFlight
+                                    wo.uncertainHeldItems' = nextUncertain
+                                    wo.pendingBreakpointItems' = nextPendingBp
+                                    wo.completedItems' = nextCompleted
+                                    wo.failedItems' = nextFailed
+                                    wo.activeWipItems' = nextActiveWip
+                                    wo.inFlightAmountMinor' = nextInFlightAmt
+                                    wo.uncertainHeldAmountMinor' = nextUncertainAmt
+                                    wo.pendingBreakpointAmountMinor' = nextPendingBpAmt
+                                    wo.completedAmountMinor' = nextCompletedAmt
+                                    wo.failedAmountMinor' = nextFailedAmt
+                                    wo.activeWipBytes' = nextActiveWipBytes
+                                    wo.feederBlockedBy' = wo.feederBlockedBy

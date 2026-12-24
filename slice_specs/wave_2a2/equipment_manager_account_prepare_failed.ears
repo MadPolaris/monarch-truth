@@ -1,0 +1,68 @@
+# @req: REQ-6.2
+slice EquipmentManager.AccountPrepareFailed
+
+where:
+  existsInFlight  = batchInFlight and area.inFlightCount > 0                                    as "areaBatchId exists in in-flight ledger"
+  validAmount     = itemCount > 0 and byteSize > 0 and itemCount <= area.usedItems and byteSize <= area.usedBytes as "exact allocation amount fits ledger"
+  isRetryable     = disposition == "Retryable" and redispatchWithinLimit                        as "Retryable within maxInAreaRedispatches"
+  isDangerous     = disposition == "DangerousKeepAlive"                                         as "DangerousKeepAlive requires verification freeze"
+  isReleasePath   = (not isRetryable) and (not isDangerous)                                     as "Harmless or redispatch retries exhausted"
+  canAddHold      = area.heldVerificationCount < area.inFlightCount                             as "unheld in-flight batch can enter HeldForVerification"
+  canReleaseUnheld = area.inFlightCount > area.heldVerificationCount                            as "releasing an unheld in-flight batch preserves held <= inFlight"
+  lastInFlight    = area.inFlightCount == 1                                                     as "releasing the last in-flight batch"
+  hasQueued       = area.queuedCount > 0                                                        as "queued batches remain waiting"
+
+axioms:
+  [AX-EM-FANOUT] ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-CAP]    ALWAYS (area.usedItems >= 0 and area.usedItems <= area.maxItems and area.usedBytes >= 0 and area.usedBytes <= area.maxBytes)
+  [AX-EM-COUNTS] ALWAYS (area.queuedCount >= 0 and area.inFlightCount >= 0 and area.heldVerificationCount >= 0 and area.heldVerificationCount <= area.inFlightCount and area.pendingHostAcks >= 0)
+
+rules:
+  [EM_PREPFAIL_UNKNOWN]      IF not existsInFlight or not validAmount or (isDangerous and not canAddHold) or (isReleasePath and not canReleaseUnheld)
+                             WHEN AccountPrepareFailed
+                             THEN SHALL reject request with AREA_BATCH_NOT_IN_FLIGHT
+
+  [EM_PREPFAIL_REDISPATCH]   WHILE existsInFlight and validAmount and isRetryable
+                             WHEN AccountPrepareFailed
+                             SHALL emit AreaPrepareFailedAccounted
+                             post:
+                               area.usedItems' = area.usedItems
+                               area.usedBytes' = area.usedBytes
+                               area.inFlightCount' = area.inFlightCount
+                               area.occupancyMode' = area.occupancyMode
+
+  [EM_PREPFAIL_HOLD_VERIFY]  WHILE existsInFlight and validAmount and isDangerous and canAddHold
+                             WHEN AccountPrepareFailed
+                             SHALL emit AreaPrepareFailedAccounted
+                             post:
+                               area.usedItems' = area.usedItems
+                               area.usedBytes' = area.usedBytes
+                               area.heldVerificationCount' = area.heldVerificationCount + 1
+                               area.occupancyMode' = "HeldForVerification"
+
+  [EM_PREPFAIL_REL_TO_EMPTY] WHILE existsInFlight and validAmount and isReleasePath and canReleaseUnheld and lastInFlight and not hasQueued
+                             WHEN AccountPrepareFailed
+                             SHALL emit AreaPrepareFailedAccounted
+                             post:
+                               area.usedItems' = area.usedItems - itemCount
+                               area.usedBytes' = area.usedBytes - byteSize
+                               area.inFlightCount' = area.inFlightCount - 1
+                               area.occupancyMode' = "Empty"
+
+  [EM_PREPFAIL_REL_TO_QUEUE] WHILE existsInFlight and validAmount and isReleasePath and canReleaseUnheld and lastInFlight and hasQueued
+                             WHEN AccountPrepareFailed
+                             SHALL emit AreaPrepareFailedAccounted
+                             post:
+                               area.usedItems' = area.usedItems - itemCount
+                               area.usedBytes' = area.usedBytes - byteSize
+                               area.inFlightCount' = area.inFlightCount - 1
+                               area.occupancyMode' = "QueuedOnly"
+
+  [EM_PREPFAIL_REL_MORE]     WHILE existsInFlight and validAmount and isReleasePath and canReleaseUnheld and not lastInFlight
+                             WHEN AccountPrepareFailed
+                             SHALL emit AreaPrepareFailedAccounted
+                             post:
+                               area.usedItems' = area.usedItems - itemCount
+                               area.usedBytes' = area.usedBytes - byteSize
+                               area.inFlightCount' = area.inFlightCount - 1
+                               area.occupancyMode' = area.occupancyMode

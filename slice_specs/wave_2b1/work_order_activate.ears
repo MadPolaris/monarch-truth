@@ -1,0 +1,177 @@
+# @req: REQ-3.1, REQ-3.2, REQ-3.3, REQ-3.4, REQ-3.6
+# Single canonical ActivateWorkOrder slice (supersedes wave_1_5/work_order_activate.ears).
+# Explicit REQ-3.2 5-state activation matrix: Uninitialized, Active, Held (no auto-resume), Terminal, Tombstoned.
+# R-14 full-dimension guards: workOrderId & activationKey identity, non-negative finite totals, byte CONWIP cap validity.
+slice WorkOrder.ActivateWorkOrder
+
+where:
+  isUninit      = wo.phase == "Uninitialized"                                                    as "activationKey never activated before"
+  isActive      = wo.phase == "Active"                                                           as "activationKey present in active work order"
+  isHeld        = wo.phase == "Held"                                                             as "activationKey present in held work order (must never auto-resume)"
+  isTerminal    = wo.phase == "Terminal"                                                         as "activationKey present in hot terminal work order"
+  tombRecord    = wo.tombstoned                                                                  as "activationKey compacted into terminal tombstone"
+  idAlign       = workOrderIdMatches                                                             as "request workOrderId matches entity workOrderId"
+  keyAlign      = activationKeyMatches                                                           as "request activationKey equals recorded activationKey"
+  paramsAlign   = paramMatches                                                                   as "request paramFingerprint equals recorded fingerprint"
+  totalsNonNeg  = reqTotalRegisteredItems >= 0 and reqTotalRegisteredAmountMinor >= 0            as "finite registered items and amount totals are non-negative"
+
+axioms:
+  [AX-WO-PHASE-SYNC] ALWAYS ((wo.phase == "Uninitialized" and not wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0 and wo.activeWipBytes == 0) or ((wo.phase == "Active" or wo.phase == "Held") and wo.recordExists and not wo.tombstoned and not wo.tombstoneTimerActive) or (wo.phase == "Terminal" and wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and wo.activeWipItems == 0) or (wo.phase == "Tombstoned" and not wo.recordExists and wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0))
+  [AX-WO-CONWIP]     ALWAYS (wo.activeWipItems == wo.inFlightItems + wo.uncertainHeldItems + wo.pendingBreakpointItems and wo.maxInFlightItems >= 1 and wo.activeWipItems <= wo.maxInFlightItems and wo.maxInFlightBytes >= 1 and (not wo.maxInFlightBytesEnabled or wo.activeWipBytes <= wo.maxInFlightBytes))
+  [AX-WO-SCAN-EQ]    ALWAYS (wo.scannedItems == wo.dispatchedItems + wo.businessRejectedItems and wo.dispatchedItems == wo.completedItems + wo.failedItems + wo.inFlightItems + wo.uncertainHeldItems + wo.pendingBreakpointItems and wo.scannedAmountMinor == wo.dispatchedAmountMinor + wo.businessRejectedAmountMinor and wo.dispatchedAmountMinor == wo.completedAmountMinor + wo.failedAmountMinor + wo.inFlightAmountMinor + wo.uncertainHeldAmountMinor + wo.pendingBreakpointAmountMinor and (not wo.hasTotalRegisteredItems or wo.scannedItems <= wo.totalRegisteredItems) and (not wo.hasTotalRegisteredAmountMinor or wo.scannedAmountMinor <= wo.totalRegisteredAmountMinor))
+
+rules:
+  [WO_ACT_ID_MISMATCH]           IF not idAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_KEY_CONFLICT_ACTIVE]   IF isActive and idAlign and not keyAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_KEY_CONFLICT_HELD]     IF isHeld and idAlign and not keyAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_KEY_CONFLICT_TERM]     IF isTerminal and idAlign and not keyAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_KEY_CONFLICT_TOMB]     IF tombRecord and idAlign and not keyAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_PARAM_CONFLICT]        IF isActive and idAlign and keyAlign and not paramsAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_HELD_CONFLICT]         IF isHeld and idAlign and keyAlign and not paramsAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_TERM_CONFLICT]         IF isTerminal and idAlign and keyAlign and not paramsAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_TOMB_CONFLICT]         IF tombRecord and idAlign and keyAlign and not paramsAlign
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WORKORDER_ACTIVATION_PARAM_CONFLICT
+
+  [WO_ACT_NEG_TOTAL_ITEMS]       IF isUninit and idAlign and reqTotalRegisteredItems < 0
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WO_COUNT_MISMATCH
+
+  [WO_ACT_NEG_TOTAL_AMOUNT]      IF isUninit and idAlign and reqTotalRegisteredItems >= 0 and reqTotalRegisteredAmountMinor < 0
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with WO_COUNT_MISMATCH
+
+  [WO_ACT_BAD_BYTES_CAP]         IF isUninit and idAlign and totalsNonNeg and reqMaxInFlightBytesEnabled and reqMaxInFlightBytes <= 0
+                                 WHEN ActivateWorkOrder
+                                 THEN SHALL reject request with INVALID_CONWIP_LIMIT
+
+  [WO_ACT_IDEMPOTENT]            WHILE isActive and idAlign and keyAlign and paramsAlign
+                                 WHEN ActivateWorkOrder
+                                 SHALL succeed-empty
+                                 post:
+                                   wo.recordExists' = wo.recordExists
+                                   wo.tombstoned' = wo.tombstoned
+                                   wo.phase' = wo.phase
+                                   wo.feederBlockedBy' = wo.feederBlockedBy
+                                   wo.tombstoneTimerActive' = false
+
+  [WO_ACT_HELD_IDEMPOTENT]       WHILE isHeld and idAlign and keyAlign and paramsAlign
+                                 WHEN ActivateWorkOrder
+                                 SHALL succeed-empty
+                                 post:
+                                   wo.recordExists' = wo.recordExists
+                                   wo.tombstoned' = wo.tombstoned
+                                   wo.phase' = wo.phase
+                                   wo.feederBlockedBy' = wo.feederBlockedBy
+                                   wo.tombstoneTimerActive' = false
+
+  [WO_ACT_TERM_IDEMPOTENT]       WHILE isTerminal and idAlign and keyAlign and paramsAlign
+                                 WHEN ActivateWorkOrder
+                                 SHALL succeed-empty
+                                 post:
+                                   wo.recordExists' = wo.recordExists
+                                   wo.tombstoned' = wo.tombstoned
+                                   wo.phase' = wo.phase
+                                   wo.feederBlockedBy' = wo.feederBlockedBy
+                                   wo.tombstoneTimerActive' = wo.tombstoneTimerActive
+
+  [WO_ACT_TOMB_IDEMPOTENT]       WHILE tombRecord and idAlign and keyAlign and paramsAlign
+                                 WHEN ActivateWorkOrder
+                                 SHALL succeed-empty
+                                 post:
+                                   wo.recordExists' = wo.recordExists
+                                   wo.tombstoned' = wo.tombstoned
+                                   wo.phase' = wo.phase
+                                   wo.feederBlockedBy' = wo.feederBlockedBy
+                                   wo.tombstoneTimerActive' = false
+
+  [WO_ACT_CREATED]               WHILE isUninit and idAlign and totalsNonNeg and not reqMaxInFlightBytesEnabled
+                                 WHEN ActivateWorkOrder
+                                 SHALL emit WorkOrderActivated
+                                 post:
+                                   wo.recordExists' = true
+                                   wo.tombstoned' = false
+                                   wo.phase' = "Active"
+                                   wo.feederBlockedBy' = "None"
+                                   wo.tombstoneTimerActive' = false
+                                   wo.activeWipItems' = 0
+                                   wo.activeWipBytes' = 0
+                                   wo.inFlightItems' = 0
+                                   wo.uncertainHeldItems' = 0
+                                   wo.pendingBreakpointItems' = 0
+                                   wo.scannedItems' = 0
+                                   wo.dispatchedItems' = 0
+                                   wo.businessRejectedItems' = 0
+                                   wo.completedItems' = 0
+                                   wo.failedItems' = 0
+                                   wo.inFlightAmountMinor' = 0
+                                   wo.uncertainHeldAmountMinor' = 0
+                                   wo.pendingBreakpointAmountMinor' = 0
+                                   wo.scannedAmountMinor' = 0
+                                   wo.dispatchedAmountMinor' = 0
+                                   wo.businessRejectedAmountMinor' = 0
+                                   wo.completedAmountMinor' = 0
+                                   wo.failedAmountMinor' = 0
+                                   wo.hasTotalRegisteredItems' = true
+                                   wo.totalRegisteredItems' = reqTotalRegisteredItems
+                                   wo.hasTotalRegisteredAmountMinor' = true
+                                   wo.totalRegisteredAmountMinor' = reqTotalRegisteredAmountMinor
+                                   wo.maxInFlightBytesEnabled' = false
+
+  [WO_ACT_CREATED_WITH_BYTE_CAP] WHILE isUninit and idAlign and totalsNonNeg and reqMaxInFlightBytesEnabled and reqMaxInFlightBytes > 0
+                                 WHEN ActivateWorkOrder
+                                 SHALL emit WorkOrderActivated
+                                 post:
+                                   wo.recordExists' = true
+                                   wo.tombstoned' = false
+                                   wo.phase' = "Active"
+                                   wo.feederBlockedBy' = "None"
+                                   wo.tombstoneTimerActive' = false
+                                   wo.activeWipItems' = 0
+                                   wo.activeWipBytes' = 0
+                                   wo.inFlightItems' = 0
+                                   wo.uncertainHeldItems' = 0
+                                   wo.pendingBreakpointItems' = 0
+                                   wo.scannedItems' = 0
+                                   wo.dispatchedItems' = 0
+                                   wo.businessRejectedItems' = 0
+                                   wo.completedItems' = 0
+                                   wo.failedItems' = 0
+                                   wo.inFlightAmountMinor' = 0
+                                   wo.uncertainHeldAmountMinor' = 0
+                                   wo.pendingBreakpointAmountMinor' = 0
+                                   wo.scannedAmountMinor' = 0
+                                   wo.dispatchedAmountMinor' = 0
+                                   wo.businessRejectedAmountMinor' = 0
+                                   wo.completedAmountMinor' = 0
+                                   wo.failedAmountMinor' = 0
+                                   wo.hasTotalRegisteredItems' = true
+                                   wo.totalRegisteredItems' = reqTotalRegisteredItems
+                                   wo.hasTotalRegisteredAmountMinor' = true
+                                   wo.totalRegisteredAmountMinor' = reqTotalRegisteredAmountMinor
+                                   wo.maxInFlightBytesEnabled' = true
+                                   wo.maxInFlightBytes' = reqMaxInFlightBytes

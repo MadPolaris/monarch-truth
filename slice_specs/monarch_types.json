@@ -1,0 +1,833 @@
+{
+  "$comment": "Monarch 0.4.0 Tier-1 EARS Standalone Symbol Table (for metarch-truthsrc check-spec/emit-tests --types). Covers all 5 canonical aggregates & all 63 P0 §2 events; 3-way verified in --tier0.",
+  "aggregates": {
+    "WorkOrder": {
+      "aliases": ["wo", "order"],
+      "stateFields": {
+        "recordExists": { "kind": "bool", "persistence": "durable" },
+        "tombstoned": { "kind": "bool", "persistence": "durable" },
+        "phase": {
+          "kind": "string",
+          "enumValues": ["Uninitialized", "Active", "Held", "Terminal", "Tombstoned"],
+          "persistence": "durable"
+        },
+        "feederBlockedBy": {
+          "kind": "string",
+          "enumValues": ["None", "Conwip", "FirstAreaFull", "Starved"],
+          "persistence": "durable"
+        },
+        "tombstoneTimerActive": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": false
+        },
+        "activeWipItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "activeWipBytes": { "kind": "int", "min": 0, "persistence": "durable" },
+        "inFlightItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "uncertainHeldItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "pendingBreakpointItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "scannedItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "dispatchedItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "businessRejectedItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "completedItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "failedItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "inFlightAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "uncertainHeldAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "pendingBreakpointAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "scannedAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "dispatchedAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "businessRejectedAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "completedAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "failedAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "hasTotalRegisteredItems": { "kind": "bool", "persistence": "durable" },
+        "totalRegisteredItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "hasTotalRegisteredAmountMinor": { "kind": "bool", "persistence": "durable" },
+        "totalRegisteredAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "maxInFlightItems": { "kind": "int", "min": 1, "persistence": "durable" },
+        "maxInFlightBytesEnabled": { "kind": "bool", "persistence": "durable" },
+        "maxInFlightBytes": { "kind": "int", "min": 1, "persistence": "durable" }
+      },
+      "liveness": {
+        "goal": "wo.phase == \"Tombstoned\" and wo.feederBlockedBy == \"None\" and not wo.tombstoneTimerActive",
+        "stateFields": ["phase", "feederBlockedBy", "tombstoneTimerActive"],
+        "maxSteps": 4
+      },
+      "companionDimensions": [
+        {
+          "name": "work-order-3d-conservation-and-conwip",
+          "commands": ["ActivateWorkOrder", "AdvanceFeederCursor", "UpdateConwip"],
+          "dimensions": {
+            "items": [
+              "activeWipItems", "inFlightItems", "scannedItems", "dispatchedItems",
+              "completedItems", "failedItems", "totalRegisteredItems", "reqTotalRegisteredItems",
+              "upperBoundItems", "actualItems", "deltaInFlight"
+            ],
+            "amountMinor": [
+              "inFlightAmountMinor", "scannedAmountMinor", "dispatchedAmountMinor",
+              "completedAmountMinor", "failedAmountMinor", "totalRegisteredAmountMinor",
+              "reqTotalRegisteredAmountMinor", "actualAmountMinor", "deltaInFlightAmountMinor"
+            ],
+            "bytes": [
+              "activeWipBytes", "maxInFlightBytesEnabled", "maxInFlightBytes",
+              "reqMaxInFlightBytesEnabled", "reqMaxInFlightBytes",
+              "upperBoundBytesPresent", "upperBoundBytes", "actualBytes", "deltaActiveWipBytes"
+            ]
+          }
+        }
+      ],
+      "commands": {
+        "ActivateWorkOrder": {
+          "params": {
+            "workOrderIdMatches": { "kind": "bool" },
+            "activationKeyMatches": { "kind": "bool" },
+            "paramMatches": { "kind": "bool" },
+            "reqTotalRegisteredItems": { "kind": "int" },
+            "reqTotalRegisteredAmountMinor": { "kind": "int" },
+            "reqMaxInFlightBytesEnabled": { "kind": "bool" },
+            "reqMaxInFlightBytes": { "kind": "int" }
+          },
+          "produces": ["WorkOrderActivated"]
+        },
+        "TransitionPhase": {
+          "params": {
+            "targetPhase": { "kind": "string", "enumValues": ["Active", "Held", "Terminal", "Invalid"] }
+          },
+          "produces": ["WorkOrderPhaseChanged"]
+        },
+        "CompactTombstone": {
+          "params": {
+            "gracePeriodElapsed": { "kind": "bool" }
+          },
+          "produces": ["WorkOrderTombstoned"]
+        },
+        "TombstoneTimerTick": {
+          "params": {
+            "gracePeriodElapsed": { "kind": "bool" }
+          },
+          "produces": ["WorkOrderTombstoned"]
+        },
+        "OnRecoveryCompleted": {
+          "params": {},
+          "produces": []
+        },
+        "AdvanceFeederCursor": {
+          "params": {
+            "outcomeKind": { "kind": "string", "enumValues": ["Dispatched", "BusinessRejected", "NotAccepted", "Starved"] },
+            "blockedReason": { "kind": "string", "enumValues": ["Conwip", "FirstAreaFull"] },
+            "upperBoundItems": { "kind": "int" },
+            "upperBoundBytesPresent": { "kind": "bool" },
+            "upperBoundBytes": { "kind": "int" },
+            "actualItems": { "kind": "int" },
+            "actualAmountMinor": { "kind": "int" },
+            "actualBytes": { "kind": "int" },
+            "itemAlreadyProcessed": { "kind": "bool" }
+          },
+          "produces": ["FeederCursorAdvanced"]
+        },
+        "UpdateConwip": {
+          "params": {
+            "countsTowardConservation": { "kind": "bool" },
+            "deltaInFlight": { "kind": "int" },
+            "deltaUncertainHeld": { "kind": "int" },
+            "deltaPendingBreakpoint": { "kind": "int" },
+            "deltaCompleted": { "kind": "int" },
+            "deltaFailed": { "kind": "int" },
+            "deltaInFlightAmountMinor": { "kind": "int" },
+            "deltaUncertainHeldAmountMinor": { "kind": "int" },
+            "deltaPendingBreakpointAmountMinor": { "kind": "int" },
+            "deltaCompletedAmountMinor": { "kind": "int" },
+            "deltaFailedAmountMinor": { "kind": "int" },
+            "deltaActiveWipBytes": { "kind": "int" }
+          },
+          "produces": ["WorkOrderConwipUpdated"]
+        }
+      },
+      "events": [
+        "WorkOrderActivated",
+        "WorkOrderPhaseChanged",
+        "WorkOrderTombstoned",
+        "FeederCursorAdvanced",
+        "WorkOrderConwipUpdated"
+      ]
+    },
+    "Lot": {
+      "aliases": ["lot"],
+      "stateFields": {
+        "lotPhase": {
+          "kind": "string",
+          "enumValues": ["Uninitialized", "Active", "Terminal"],
+          "persistence": "durable"
+        },
+        "holdKind": {
+          "kind": "string",
+          "enumValues": ["None", "Business", "Breakpoint", "Both"],
+          "persistence": "durable"
+        },
+        "decisionPending": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": false
+        },
+        "decisionTimerActive": {
+          "kind": "bool",
+          "persistence": "transient",
+          "resetValue": false
+        },
+        "decisionTimedOut": {
+          "kind": "bool",
+          "persistence": "durable"
+        },
+        "stepToNextOutcomeArmed": {
+          "kind": "bool",
+          "persistence": "durable"
+        },
+        "allItemsSettled": {
+          "kind": "bool",
+          "persistence": "durable"
+        },
+        "hasUncertainItems": {
+          "kind": "bool",
+          "persistence": "durable"
+        },
+        "totalItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "totalAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "completedItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "completedAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "failedItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "failedAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "uncertainItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "uncertainAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "inFlightItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "inFlightAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "pendingBreakpointItems": { "kind": "int", "min": 0, "persistence": "durable" },
+        "pendingBreakpointAmountMinor": { "kind": "int", "min": 0, "persistence": "durable" },
+        "activeHoldsCount": { "kind": "int", "min": 0, "persistence": "durable" },
+        "breakpointHoldsCount": { "kind": "int", "min": 0, "persistence": "durable" },
+        "awaitingToken": { "kind": "bool", "persistence": "durable" },
+        "tokenFresh": { "kind": "bool", "persistence": "transient", "resetValue": false },
+        "historyVisitCount": { "kind": "int", "min": 0, "persistence": "durable" },
+        "tokenGen": { "kind": "int", "min": 0, "persistence": "durable" },
+        "activeBranchCount": { "kind": "int", "min": 0, "persistence": "durable" },
+        "waitingJoinCount": { "kind": "int", "min": 0, "persistence": "durable" }
+      },
+      "liveness": {
+        "goal": "lot.lotPhase == \"Terminal\" and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == \"None\" and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems",
+        "stateFields": ["lotPhase", "awaitingToken", "tokenFresh", "holdKind", "decisionPending", "decisionTimerActive", "decisionTimedOut", "stepToNextOutcomeArmed", "allItemsSettled", "hasUncertainItems"],
+        "maxSteps": 6
+      },
+      "companionDimensions": [
+        {
+          "name": "lot-2d-conservation",
+          "commands": ["InitializeLot", "DispatchProcessBatch"],
+          "dimensions": {
+            "items": ["totalItems", "initTotalItems", "inFlightItems", "itemCount"],
+            "amountMinor": ["totalAmountMinor", "initTotalAmountMinor", "inFlightAmountMinor", "amountMinor"]
+          }
+        }
+      ],
+      "commands": {
+        "InitializeLot": {
+          "params": {
+            "initTotalItems": { "kind": "int" },
+            "initTotalAmountMinor": { "kind": "int" },
+            "initProofValid": { "kind": "bool" },
+            "initTokenNotExpired": { "kind": "bool" },
+            "initScopeMatchesWorkOrder": { "kind": "bool" },
+            "initScopeMatchesLot": { "kind": "bool" },
+            "initTokenGen": { "kind": "int" },
+            "withinEnvelopeBudget": { "kind": "bool" },
+            "entryBreakpointHit": { "kind": "bool" }
+          },
+          "produces": ["LotInitialized", "BreakpointDispatchParked"]
+        },
+        "DispatchProcessBatch": {
+          "params": {
+            "itemCount": { "kind": "int" },
+            "amountMinor": { "kind": "int" },
+            "batchAlreadyInFlight": { "kind": "bool" },
+            "executionTokenValid": { "kind": "bool" },
+            "withinEnvelopeBudget": { "kind": "bool" }
+          },
+          "produces": ["ProcessBatchDispatched"]
+        },
+        "AwaitDecisionPoint": {
+          "params": {
+            "hasInFlightDecisionBatch": { "kind": "bool" }
+          },
+          "produces": []
+        },
+        "SettleFeedback": {
+          "params": {
+            "feedbackAlreadySettled": { "kind": "bool" },
+            "batchInFlight": { "kind": "bool" },
+            "batchItems": { "kind": "int" },
+            "batchAmountMinor": { "kind": "int" },
+            "outcomeConserved": { "kind": "bool" },
+            "sliceRefsValid": { "kind": "bool" },
+            "routeResolved": { "kind": "bool" },
+            "withinEnvelopeBudget": { "kind": "bool" },
+            "nextHopBreakpointHit": { "kind": "bool" },
+            "isDecisionPointNode": { "kind": "bool" },
+            "isTerminalSettlement": { "kind": "bool" },
+            "settlementClass": { "kind": "string", "enumValues": ["Succeeded", "Failed", "Uncertain"] },
+            "verificationExhausted": { "kind": "bool" }
+          },
+          "produces": ["FeedbackSettled", "BreakpointDispatchParked", "LotHeld", "ProcessBatchDispatched"]
+        },
+        "ApplyHold": {
+          "params": {
+            "lotMatches": { "kind": "bool" },
+            "holdIdNonEmpty": { "kind": "bool" },
+            "isBreakpointReason": { "kind": "bool" },
+            "holdAlreadyActive": { "kind": "bool" },
+            "existingHoldIsBreakpoint": { "kind": "bool" }
+          },
+          "produces": ["LotHeld"]
+        },
+        "ReleaseHold": {
+          "params": {
+            "lotMatches": { "kind": "bool" },
+            "targetKind": { "kind": "string", "enumValues": ["UnknownId", "BusinessId", "BreakpointId"] }
+          },
+          "produces": ["LotHoldReleased", "BreakpointDispatchReleased", "ProcessBatchDispatched"]
+        },
+        "MarkAwaitingToken": {
+          "params": {},
+          "produces": ["LotTokenAwaitingMarked"]
+        },
+        "UpdateToken": {
+          "params": {
+            "proofValid": { "kind": "bool" },
+            "tokenNotExpired": { "kind": "bool" },
+            "scopeMatchesWorkOrder": { "kind": "bool" },
+            "scopeMatchesLot": { "kind": "bool" },
+            "newTokenGen": { "kind": "int" }
+          },
+          "produces": ["LotTokenUpdated", "BreakpointDispatchReleased", "ProcessBatchDispatched"]
+        },
+        "ReleaseBreakpointHold": {
+          "params": {
+            "targetKind": { "kind": "string", "enumValues": ["UnknownId", "BusinessId", "BreakpointId"] },
+            "stepToNextOutcome": { "kind": "bool" },
+            "releasedPendingItems": { "kind": "int" }
+          },
+          "produces": ["LotHoldReleased", "BreakpointDispatchReleased", "ProcessBatchDispatched"]
+        },
+        "ApplyBreakpointDisposition": {
+          "params": {
+            "holdFound": { "kind": "bool" },
+            "lotMatches": { "kind": "bool" },
+            "outcomeConserved": { "kind": "bool" },
+            "sliceRefsValid": { "kind": "bool" },
+            "routeResolved": { "kind": "bool" },
+            "withinEnvelopeBudget": { "kind": "bool" },
+            "countsTowardConservation": { "kind": "bool" },
+            "isTerminalOutcome": { "kind": "bool" },
+            "pendingItems": { "kind": "int" },
+            "pendingAmountMinor": { "kind": "int" }
+          },
+          "produces": ["BreakpointDispositionApplied", "BreakpointDispatchReleased", "ProcessBatchDispatched"]
+        },
+        "ApplyDisposition": {
+          "params": {
+            "lotMatches": { "kind": "bool" },
+            "attributionComplete": { "kind": "bool" },
+            "outcomeConserved": { "kind": "bool" },
+            "withinEnvelopeBudget": { "kind": "bool" },
+            "resolvedItems": { "kind": "int" },
+            "resolvedAmountMinor": { "kind": "int" },
+            "resolutionClass": { "kind": "string", "enumValues": ["Succeeded", "Failed", "Rework"] },
+            "clearsVerificationHold": { "kind": "bool" }
+          },
+          "produces": ["FeedbackSettled", "LotHoldReleased", "BreakpointDispatchParked", "BreakpointDispatchReleased", "ProcessBatchDispatched"]
+        },
+        "RecordTopologyEdge": {
+          "params": {
+            "edgeKind": { "kind": "string", "enumValues": ["Split", "JoinWait", "Join", "ReworkLoop"] },
+            "nodeReversible": { "kind": "bool" },
+            "conservationPreserved": { "kind": "bool" },
+            "addedBranches": { "kind": "int" }
+          },
+          "produces": ["LotSplit", "LotJoinWaitRecorded", "LotJoined", "LotReworkLooped"]
+        },
+        "DecisionTimeoutTick": {
+          "params": {
+            "timeoutElapsed": { "kind": "bool" }
+          },
+          "produces": ["LotHeld"]
+        },
+        "TimeElapsed": {
+          "params": {
+            "tokenExpiredNow": { "kind": "bool" }
+          },
+          "produces": []
+        },
+        "OnRecoveryCompleted": {
+          "params": {
+            "hasInFlightDecisionBatch": { "kind": "bool" },
+            "cachedTokenNotExpired": { "kind": "bool" }
+          },
+          "produces": []
+        }
+      },
+      "events": [
+        "LotInitialized",
+        "ProcessBatchDispatched",
+        "FeedbackSettled",
+        "LotHeld",
+        "LotHoldReleased",
+        "BreakpointDispatchParked",
+        "BreakpointDispatchReleased",
+        "BreakpointDispositionApplied",
+        "LotTokenAwaitingMarked",
+        "LotTokenUpdated",
+        "LotSplit",
+        "LotJoined",
+        "LotJoinWaitRecorded",
+        "LotReworkLooped"
+      ]
+    },
+    "EquipmentManager": {
+      "aliases": ["area", "mgr"],
+      "stateFields": {
+        "maxItems": { "kind": "int", "persistence": "durable" },
+        "maxBytes": { "kind": "int", "persistence": "durable" },
+        "maxBatchItems": { "kind": "int", "persistence": "durable" },
+        "maxConcurrentBatches": { "kind": "int", "persistence": "durable" },
+        "usedItems": { "kind": "int", "persistence": "durable" },
+        "usedBytes": { "kind": "int", "persistence": "durable" },
+        "queuedCount": { "kind": "int", "persistence": "durable" },
+        "inFlightCount": { "kind": "int", "persistence": "durable" },
+        "heldVerificationCount": { "kind": "int", "persistence": "durable" },
+        "authGen": { "kind": "int", "persistence": "durable" },
+        "pendingHostAcks": { "kind": "int", "persistence": "transient", "resetValue": 0 },
+        "admissionMode": {
+          "kind": "string",
+          "enumValues": ["Open", "ExcludedAwaitingSync"],
+          "persistence": "transient",
+          "resetValue": "Open"
+        },
+        "occupancyMode": {
+          "kind": "string",
+          "enumValues": ["Empty", "QueuedOnly", "InFlightActive", "HeldForVerification"],
+          "persistence": "durable"
+        },
+        "genSyncPhase": {
+          "kind": "string",
+          "enumValues": ["Idle", "FanoutInProgress"],
+          "persistence": "transient",
+          "resetValue": "Idle"
+        },
+        "fanoutHookActive": { "kind": "bool", "persistence": "transient", "resetValue": false }
+      },
+      "liveness": {
+        "goal": "area.admissionMode == \"Open\" and area.occupancyMode == \"Empty\" and area.genSyncPhase == \"Idle\" and not area.fanoutHookActive",
+        "stateFields": ["admissionMode", "occupancyMode", "genSyncPhase", "fanoutHookActive"],
+        "maxSteps": 4
+      },
+      "commands": {
+        "RegisterBatch": {
+          "params": {
+            "gate1Passed": { "kind": "bool" },
+            "duplicateRegistration": { "kind": "bool" },
+            "itemCount": { "kind": "int" },
+            "byteSize": { "kind": "int" }
+          },
+          "produces": ["AreaBatchRegistered"]
+        },
+        "UnregisterBatch": {
+          "params": {
+            "batchQueued": { "kind": "bool" },
+            "itemCount": { "kind": "int" },
+            "byteSize": { "kind": "int" }
+          },
+          "produces": ["AreaBatchUnregistered"]
+        },
+        "PullBatch": {
+          "params": {
+            "groupedCohort": { "kind": "bool" },
+            "cohortSize": { "kind": "int" },
+            "lotIdMutated": { "kind": "bool" }
+          },
+          "produces": ["AreaGroupingLoaded", "AreaBatchPulled"]
+        },
+        "AccountPrepareFailed": {
+          "params": {
+            "batchInFlight": { "kind": "bool" },
+            "disposition": { "kind": "string" },
+            "redispatchWithinLimit": { "kind": "bool" },
+            "itemCount": { "kind": "int" },
+            "byteSize": { "kind": "int" }
+          },
+          "produces": ["AreaPrepareFailedAccounted"]
+        },
+        "ReleaseCapacity": {
+          "params": {
+            "batchInFlight": { "kind": "bool" },
+            "batchHeld": { "kind": "bool" },
+            "reconcileUnstarted": { "kind": "bool" },
+            "itemCount": { "kind": "int" },
+            "byteSize": { "kind": "int" }
+          },
+          "produces": ["AreaCapacityReleased"]
+        },
+        "SyncAreaGeneration": {
+          "params": {
+            "proofValid": { "kind": "bool" },
+            "proofNotExpired": { "kind": "bool" },
+            "scopeMatchesArea": { "kind": "bool" },
+            "newGen": { "kind": "int" },
+            "activeHostCount": { "kind": "int" }
+          },
+          "produces": ["AreaGenerationSynced"]
+        },
+        "RecordHostGenerationAck": {
+          "params": {
+            "ackGen": { "kind": "int" },
+            "hostPending": { "kind": "bool" }
+          },
+          "produces": []
+        },
+        "PreCheckHostCommand": {
+          "params": {
+            "isAdvance": { "kind": "bool" },
+            "tokenProofValid": { "kind": "bool" },
+            "tokenNotExpired": { "kind": "bool" },
+            "scopeMatchesArea": { "kind": "bool" },
+            "isAreaOpsScope": { "kind": "bool" },
+            "opsActionAllowed": { "kind": "bool" },
+            "opsTtlCompliant": { "kind": "bool" },
+            "tokenGen": { "kind": "int" }
+          },
+          "produces": []
+        },
+        "OnRecoveryCompleted": {
+          "params": {
+            "hasActiveHosts": { "kind": "bool" }
+          },
+          "produces": []
+        }
+      },
+      "events": [
+        "AreaBatchRegistered",
+        "AreaBatchUnregistered",
+        "AreaGroupingLoaded",
+        "AreaBatchPulled",
+        "AreaPrepareFailedAccounted",
+        "AreaCapacityReleased",
+        "AreaGenerationSynced"
+      ]
+    },
+    "EquipmentHost": {
+      "aliases": ["host"],
+      "stateFields": {
+        "execState": {
+          "kind": "string",
+          "enumValues": [
+            "Idle",
+            "Preparing",
+            "Ready",
+            "Starting",
+            "Running",
+            "Pausing",
+            "Paused",
+            "Resuming",
+            "Stopping",
+            "Aborting"
+          ],
+          "persistence": "durable"
+        },
+        "occupancy": {
+          "kind": "string",
+          "enumValues": [
+            "Available",
+            "Occupied",
+            "StoppedAwaitingUnload",
+            "PostConditioning"
+          ],
+          "persistence": "durable"
+        },
+        "authGen": { "kind": "int", "persistence": "durable" },
+        "taskRunEpoch": { "kind": "int", "persistence": "durable" },
+        "epochValid": { "kind": "bool", "persistence": "durable" },
+        "transitionEpoch": { "kind": "int", "persistence": "durable" },
+        "inFlightHookActive": { "kind": "bool", "persistence": "transient", "resetValue": false },
+        "passivating": { "kind": "bool", "persistence": "transient", "resetValue": false },
+        "passivateEpoch": { "kind": "int", "persistence": "transient", "resetValue": 0 },
+        "enteredAtMillis": { "kind": "int", "persistence": "durable" },
+        "heartbeatLost": { "kind": "bool", "persistence": "durable" },
+        "verificationRequired": { "kind": "bool", "persistence": "durable" },
+        "crashedTransitional": { "kind": "bool", "persistence": "transient", "resetValue": false },
+        "keepAliveAlert": { "kind": "bool", "persistence": "durable" },
+        "outboxEnqueued": { "kind": "bool", "persistence": "durable" }
+      },
+      "liveness": {
+        "goal": "host.execState == \"Idle\" and host.occupancy == \"Available\"",
+        "stateFields": ["execState", "occupancy", "inFlightHookActive"],
+        "maxSteps": 4
+      },
+      "commands": {
+        "Abort": {
+          "params": {
+            "capabilitySupported": { "kind": "bool" },
+            "tokenProofValid": { "kind": "bool" },
+            "tokenNotExpired": { "kind": "bool" },
+            "tokenScopeOk": { "kind": "bool" }
+          },
+          "produces": ["AbortRequested"]
+        },
+        "CompleteAbort": {
+          "params": {
+            "hookEpoch": { "kind": "int" },
+            "hookSucceeded": { "kind": "bool" }
+          },
+          "produces": ["ProcessingCompletedRecorded", "AbortFailed"]
+        },
+        "ReportPostConditioningCompleted": {
+          "params": {
+            "equipmentMatches": { "kind": "bool" },
+            "alreadyApplied": { "kind": "bool" },
+            "batchMatches": { "kind": "bool" },
+            "evEpoch": { "kind": "int" }
+          },
+          "produces": ["PostConditioningCompletedRecorded"]
+        },
+        "ApplyGenerationUpdate": {
+          "params": {
+            "proofValid": { "kind": "bool" },
+            "proofNotExpired": { "kind": "bool" },
+            "scopeMatchesArea": { "kind": "bool" },
+            "newGen": { "kind": "int" }
+          },
+          "produces": ["AuthoritativeGenerationUpdated"]
+        },
+        "Prepare": {
+          "params": {
+            "capabilitySupported": { "kind": "bool" },
+            "tokenProofValid": { "kind": "bool" },
+            "tokenNotExpired": { "kind": "bool" },
+            "tokenLotScoped": { "kind": "bool" },
+            "tokenGen": { "kind": "int" },
+            "payloadWithinLimit": { "kind": "bool" }
+          },
+          "produces": ["PrepareRequested"]
+        },
+        "ReportMaterialDeparted": {
+          "params": {
+            "equipmentMatches": { "kind": "bool" },
+            "alreadyApplied": { "kind": "bool" },
+            "batchMatches": { "kind": "bool" },
+            "evEpoch": { "kind": "int" },
+            "departedAtMillis": { "kind": "int" },
+            "needsPostConditioning": { "kind": "bool" }
+          },
+          "produces": ["MaterialDepartedRecorded"]
+        },
+        "RequestPassivate": {
+          "params": {},
+          "produces": ["PassivationRecorded"]
+        },
+        "ResolveVerification": {
+          "params": {
+            "operatorPresent": { "kind": "bool" },
+            "reasonPresent": { "kind": "bool" },
+            "tokenSignatureValid": { "kind": "bool" },
+            "tokenNotExpired": { "kind": "bool" },
+            "resolution": { "kind": "string" }
+          },
+          "produces": ["VerificationResolved"]
+        }
+      },
+      "events": [
+        "AuthoritativeGenerationUpdated",
+        "PrepareRequested",
+        "PrepareSucceeded",
+        "PrepareRejected",
+        "StartRequested",
+        "Started",
+        "StartFailed",
+        "PauseRequested",
+        "Paused",
+        "PauseFailed",
+        "ResumeRequested",
+        "Resumed",
+        "ResumeFailed",
+        "GracefulStopRequested",
+        "GracefulStopFailed",
+        "AbortRequested",
+        "AbortFailed",
+        "TransitionTimedOutRecorded",
+        "ProcessingCompletedRecorded",
+        "HeartbeatLostRecorded",
+        "MaterialDepartedRecorded",
+        "PostConditioningCompletedRecorded",
+        "FeedbackAcked",
+        "PassivationRecorded",
+        "VerificationResolved"
+      ]
+    },
+    "ControlPlane": {
+      "aliases": ["cp"],
+      "stateFields": {
+        "barrierActive": { "kind": "bool", "persistence": "durable" },
+        "barrierPhase": {
+          "kind": "string",
+          "enumValues": ["None", "Initiated", "Stuck", "Escalated"],
+          "persistence": "durable"
+        },
+        "exclusionState": {
+          "kind": "string",
+          "enumValues": ["Healthy", "HasExcluded"],
+          "persistence": "durable"
+        },
+        "barrierDriverActive": { "kind": "bool", "persistence": "transient", "resetValue": false },
+        "currentGen": { "kind": "int", "persistence": "durable" },
+        "targetGen": { "kind": "int", "persistence": "durable" },
+        "pendingAreasCount": { "kind": "int", "persistence": "durable" },
+        "excludedAreasCount": { "kind": "int", "persistence": "durable" },
+        "maxExcludedAreas": { "kind": "int", "persistence": "durable" },
+        "maxIssuedExpiresAtMillis": { "kind": "int", "persistence": "durable" },
+        "bpWaitTracked": { "kind": "bool", "persistence": "transient", "resetValue": false },
+        "bpWaitTimerActive": { "kind": "bool", "persistence": "transient", "resetValue": false },
+        "bpWaitLevel": {
+          "kind": "string",
+          "enumValues": ["None", "Remind15m", "Escalated60m"],
+          "persistence": "durable"
+        }
+      },
+      "liveness": {
+        "goal": "cp.barrierPhase == \"None\" and cp.exclusionState == \"Healthy\" and not cp.barrierActive and not cp.barrierDriverActive and not cp.bpWaitTracked and not cp.bpWaitTimerActive",
+        "stateFields": ["barrierPhase", "exclusionState", "barrierDriverActive", "barrierActive", "bpWaitTracked", "bpWaitTimerActive", "bpWaitLevel"],
+        "maxSteps": 4
+      },
+      "commands": {
+        "IssueToken": {
+          "params": {
+            "ttlPositive": { "kind": "bool" },
+            "areaOpsScope": { "kind": "bool" },
+            "withinAreaOpsMaxTtl": { "kind": "bool" }
+          },
+          "produces": ["TokenIssuedAudit"]
+        },
+        "InitiateRotation": {
+          "params": {
+            "isSystemScope": { "kind": "bool" },
+            "roleAllowed": { "kind": "bool" },
+            "auditComplete": { "kind": "bool" },
+            "expectedAreasCount": { "kind": "int" },
+            "expectedContainsExcluded": { "kind": "bool" },
+            "requestedTargetGen": { "kind": "int" }
+          },
+          "produces": ["RotationInitiated"]
+        },
+        "RecordAreaAck": {
+          "params": {
+            "areaExpected": { "kind": "bool" },
+            "alreadyAcked": { "kind": "bool" },
+            "ackGen": { "kind": "int" }
+          },
+          "produces": ["AreaRotationAckRecorded", "RotationCommitted"]
+        },
+        "MarkRotationStuck": {
+          "params": {
+            "stuckElapsed": { "kind": "bool" }
+          },
+          "produces": ["RotationStuckMarked"]
+        },
+        "EscalateRotation": {
+          "params": {
+            "escalatedElapsed": { "kind": "bool" }
+          },
+          "produces": ["RotationEscalated"]
+        },
+        "SupersedeRotation": {
+          "params": {
+            "isControlAdmin": { "kind": "bool" },
+            "auditComplete": { "kind": "bool" },
+            "expectedAreasCount": { "kind": "int" },
+            "expectedContainsExcluded": { "kind": "bool" },
+            "jumpTo": { "kind": "int" }
+          },
+          "produces": ["RotationSuperseded"]
+        },
+        "UnlockBarrierWithExclusions": {
+          "params": {
+            "isControlAdmin": { "kind": "bool" },
+            "auditComplete": { "kind": "bool" },
+            "newlyExcludedCount": { "kind": "int" },
+            "fenceMode": { "kind": "string" },
+            "nowMillis": { "kind": "int" }
+          },
+          "produces": ["RotationBarrierUnlockedManually"]
+        },
+        "RecordExcludedAreaRejoined": {
+          "params": {
+            "areaIsExcluded": { "kind": "bool" },
+            "proofAckValid": { "kind": "bool" },
+            "syncGen": { "kind": "int" }
+          },
+          "produces": ["ExcludedAreaRejoined"]
+        },
+        "UpsertBreakpointPolicy": {
+          "params": {
+            "roleAllowed": { "kind": "bool" },
+            "auditComplete": { "kind": "bool" },
+            "isLotNodesScope": { "kind": "bool" },
+            "lotIdsNonEmpty": { "kind": "bool" },
+            "targetNodesNonEmpty": { "kind": "bool" }
+          },
+          "produces": ["BreakpointPolicyUpserted"]
+        },
+        "RemoveBreakpointPolicy": {
+          "params": {
+            "roleAllowed": { "kind": "bool" },
+            "auditComplete": { "kind": "bool" },
+            "ruleExists": { "kind": "bool" }
+          },
+          "produces": ["BreakpointPolicyRemoved"]
+        },
+        "OnRecoveryCompleted": {
+          "params": {},
+          "produces": []
+        },
+        "TrackBreakpointWait": {
+          "params": {
+            "idsValid": { "kind": "bool" },
+            "parkedAtPositive": { "kind": "bool" }
+          },
+          "produces": []
+        },
+        "ClearBreakpointWait": {
+          "params": {},
+          "produces": []
+        },
+        "EscalateBreakpointWait": {
+          "params": {
+            "elapsedStage": { "kind": "string", "enumValues": ["BeforeRemind", "RemindReached", "EscalateReached"] }
+          },
+          "produces": ["BreakpointWaitEscalated"]
+        },
+        "BreakpointWaitTimerTick": {
+          "params": {
+            "elapsedStage": { "kind": "string", "enumValues": ["BeforeRemind", "RemindReached", "EscalateReached"] }
+          },
+          "produces": ["BreakpointWaitEscalated"]
+        }
+      },
+      "events": [
+        "RotationInitiated",
+        "AreaRotationAckRecorded",
+        "RotationStuckMarked",
+        "RotationEscalated",
+        "RotationCommitted",
+        "RotationSuperseded",
+        "RotationBarrierUnlockedManually",
+        "ExcludedAreaRejoined",
+        "TokenIssuedAudit",
+        "BreakpointPolicyUpserted",
+        "BreakpointPolicyRemoved",
+        "BreakpointWaitEscalated"
+      ]
+    }
+  }
+}

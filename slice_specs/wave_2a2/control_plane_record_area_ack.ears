@@ -1,0 +1,55 @@
+# @req: REQ-5.1, REQ-5.4
+slice ControlPlane.RecordAreaAck
+
+where:
+  active       = cp.barrierActive                         as "rotation barrier is currently active"
+  expected     = areaExpected                             as "areaId is in barrier.expectedAreas"
+  genMatches   = ackGen == cp.targetGen                   as "ackGeneration matches barrier.targetGeneration"
+  isDuplicate  = alreadyAcked                             as "areaId already acknowledged this barrier"
+  isLastArea   = cp.pendingAreasCount == 1                as "final pending area completes the barrier"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+
+rules:
+  [CP_ACK_NO_BARRIER] IF not active
+                      WHEN RecordAreaAck
+                      THEN SHALL reject request with ROTATION_NOT_ACTIVE
+
+  [CP_ACK_BAD_AREA]   IF active and not expected
+                      WHEN RecordAreaAck
+                      THEN SHALL reject request with ROTATION_AREA_NOT_EXPECTED
+
+  [CP_ACK_BAD_GEN]    IF active and expected and not genMatches
+                      WHEN RecordAreaAck
+                      THEN SHALL reject request with GENERATION_NOT_MONOTONIC
+
+  [CP_ACK_IDEMPOTENT] WHILE active and expected and genMatches and isDuplicate
+                      WHEN RecordAreaAck
+                      SHALL succeed-empty
+                      post:
+                        cp.barrierActive' = cp.barrierActive
+                        cp.barrierPhase' = cp.barrierPhase
+                        cp.pendingAreasCount' = cp.pendingAreasCount
+
+  [CP_ACK_PARTIAL]    WHILE active and expected and genMatches and not isDuplicate and not isLastArea
+                      WHEN RecordAreaAck
+                      SHALL emit AreaRotationAckRecorded
+                      post:
+                        cp.pendingAreasCount' = cp.pendingAreasCount - 1
+                        cp.barrierActive' = true
+                        cp.barrierPhase' = cp.barrierPhase
+
+  [CP_ACK_COMMIT]     WHILE active and expected and genMatches and not isDuplicate and isLastArea
+                      WHEN RecordAreaAck
+                      SHALL emit RotationCommitted
+                      post:
+                        cp.currentGen' = cp.targetGen
+                        cp.barrierActive' = false
+                        cp.barrierPhase' = "None"
+                        cp.barrierDriverActive' = false
+                        cp.pendingAreasCount' = 0

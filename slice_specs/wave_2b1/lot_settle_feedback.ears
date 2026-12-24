@@ -1,0 +1,414 @@
+# @req: REQ-3.7, REQ-3.8, REQ-3.9, REQ-4.2, REQ-4.3
+# Atomic multi-event P0 lock:
+#   - LOT_FB_VERIFY_HOLD_A/B* MUST persist Effect.persist(Vector(FeedbackSettled, LotHeld)).
+#   - LOT_FB_NEXT_BP_NONE/BIZ* & LOT_FB_NEXT_HOP_DEFERRED* MUST persist Effect.persist(Vector(FeedbackSettled, BreakpointDispatchParked)).
+#   - LOT_FB_NEXT_HOP_GO* MUST persist Effect.persist(Vector(FeedbackSettled, ProcessBatchDispatched)) preserving exact conservation.
+# Multi-batch decision-point isolation: when settling a non-decision-point batch while other batches remain in flight
+# (not isDecisionPointNode and lot.inFlightItems > batchItems), decisionPending/decisionTimerActive/decisionTimedOut are preserved.
+slice Lot.SettleFeedback
+
+where:
+  isUninit           = lot.lotPhase == "Uninitialized"                                     as "lot not initialized"
+  isTerminal         = lot.lotPhase == "Terminal"                                          as "lot already terminal"
+  isActive           = lot.lotPhase == "Active"                                            as "lot active"
+  replay             = feedbackAlreadySettled                                              as "feedbackId already inside bounded idempotency window"
+  validBatch         = lot.inFlightItems > 0 and batchInFlight and batchItems > 0 and batchItems <= lot.inFlightItems as "target batch exists in flight with conserved positive items"
+  readyToSettle      = isActive and not replay and validBatch and outcomeConserved and sliceRefsValid and routeResolved as "all settlement preconditions hold"
+  isSucceeded        = settlementClass == "Succeeded"                                      as "terminal outcome classified as Succeeded"
+  isFailed           = settlementClass == "Failed"                                         as "terminal outcome classified as Failed"
+  isUncertain        = settlementClass == "Uncertain"                                      as "terminal outcome classified as Uncertain"
+  clearsDecision     = isDecisionPointNode or lot.inFlightItems == batchItems              as "this batch settles the decision point or drains the last in-flight batch"
+  itemsNowSettled    = lot.inFlightItems == batchItems and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems + batchItems == lot.totalItems as "this terminal batch completes exact conservation total across all lot items"
+  exactFinalClosed   = itemsNowSettled and lot.waitingJoinCount == 0 and not lot.awaitingToken and lot.holdKind == "None" as "last in-flight batch completes exact conservation total with zero blockers"
+  mustParkNextHop    = nextHopBreakpointHit or (lot.stepToNextOutcomeArmed and isDecisionPointNode) as "static breakpoint policy or armed Step-to-Next-Outcome triggers dispatch park"
+  runnableForNextHop = not lot.awaitingToken and lot.holdKind == "None" and lot.tokenFresh as "lot orthogonally runnable with fresh cached TTL token to dispatch derived next hop"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or lot.pendingBreakpointItems == 0))
+
+rules:
+  [LOT_FB_UNINIT]                 IF isUninit
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with LOT_NOT_FOUND
+
+  [LOT_FB_TERMINAL]               IF isTerminal and not replay
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with INVALID_STATE
+
+  [LOT_FB_REPLAY_TERM]            WHILE isTerminal and replay
+                                  WHEN SettleFeedback
+                                  SHALL succeed-empty
+                                  post:
+                                    lot.lotPhase' = lot.lotPhase
+                                    lot.inFlightItems' = lot.inFlightItems
+                                    lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_FB_REPLAY_ACTIVE]          WHILE isActive and replay
+                                  WHEN SettleFeedback
+                                  SHALL succeed-empty
+                                  post:
+                                    lot.lotPhase' = lot.lotPhase
+                                    lot.inFlightItems' = lot.inFlightItems
+                                    lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_FB_NO_INFLIGHT]            IF isActive and not replay and lot.inFlightItems == 0
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with UNKNOWN_IN_FLIGHT_BATCH
+
+  [LOT_FB_UNKNOWN_BATCH]          IF isActive and not replay and lot.inFlightItems > 0 and not batchInFlight
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with UNKNOWN_IN_FLIGHT_BATCH
+
+  [LOT_FB_NONPOS_BATCH]           IF isActive and not replay and lot.inFlightItems > 0 and batchInFlight and batchItems <= 0
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [LOT_FB_OVER_INFLIGHT]          IF isActive and not replay and lot.inFlightItems > 0 and batchInFlight and batchItems > lot.inFlightItems
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [LOT_FB_BROKEN_CONS]            IF isActive and not replay and validBatch and not outcomeConserved
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [LOT_FB_SLICE_INVALID]          IF isActive and not replay and validBatch and outcomeConserved and not sliceRefsValid
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with SLICE_NOT_AVAILABLE
+
+  [LOT_FB_ROUTE_NO_EDGE]          IF isActive and not replay and validBatch and outcomeConserved and sliceRefsValid and not routeResolved
+                                  WHEN SettleFeedback
+                                  THEN SHALL reject request with ROUTE_NO_EDGE
+
+  [LOT_FB_CLOSE_OK]               WHILE readyToSettle and isTerminalSettlement and isSucceeded and exactFinalClosed
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Terminal"
+                                    lot.tokenFresh' = false
+                                    lot.inFlightItems' = 0
+                                    lot.pendingBreakpointItems' = 0
+                                    lot.completedItems' = lot.completedItems + batchItems
+                                    lot.activeBranchCount' = 0
+                                    lot.waitingJoinCount' = 0
+                                    lot.stepToNextOutcomeArmed' = false
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = true
+
+  [LOT_FB_CLOSE_FAIL]             WHILE readyToSettle and isTerminalSettlement and isFailed and exactFinalClosed
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Terminal"
+                                    lot.tokenFresh' = false
+                                    lot.inFlightItems' = 0
+                                    lot.pendingBreakpointItems' = 0
+                                    lot.failedItems' = lot.failedItems + batchItems
+                                    lot.activeBranchCount' = 0
+                                    lot.waitingJoinCount' = 0
+                                    lot.stepToNextOutcomeArmed' = false
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = true
+
+  [LOT_FB_SETTLED_BLOCKED_OK]     WHILE readyToSettle and isTerminalSettlement and isSucceeded and itemsNowSettled and not exactFinalClosed
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = 0
+                                    lot.completedItems' = lot.completedItems + batchItems
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = true
+
+  [LOT_FB_SETTLED_BLOCKED_FAIL]   WHILE readyToSettle and isTerminalSettlement and isFailed and itemsNowSettled and not exactFinalClosed
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = 0
+                                    lot.failedItems' = lot.failedItems + batchItems
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = true
+
+  [LOT_FB_PARTIAL_OK]             WHILE readyToSettle and isTerminalSettlement and isSucceeded and not itemsNowSettled and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.completedItems' = lot.completedItems + batchItems
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_PARTIAL_OK_KEEP_DEC]    WHILE readyToSettle and isTerminalSettlement and isSucceeded and not itemsNowSettled and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.completedItems' = lot.completedItems + batchItems
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_PARTIAL_FAIL]           WHILE readyToSettle and isTerminalSettlement and isFailed and not itemsNowSettled and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.failedItems' = lot.failedItems + batchItems
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_PARTIAL_FAIL_KEEP_DEC]  WHILE readyToSettle and isTerminalSettlement and isFailed and not itemsNowSettled and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.failedItems' = lot.failedItems + batchItems
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_PARTIAL_UNC]            WHILE readyToSettle and isTerminalSettlement and isUncertain and not verificationExhausted and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.uncertainItems' = lot.uncertainItems + batchItems
+                                    lot.hasUncertainItems' = true
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_PARTIAL_UNC_KEEP_DEC]   WHILE readyToSettle and isTerminalSettlement and isUncertain and not verificationExhausted and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.uncertainItems' = lot.uncertainItems + batchItems
+                                    lot.hasUncertainItems' = true
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_VERIFY_HOLD_A]          WHILE readyToSettle and isTerminalSettlement and isUncertain and verificationExhausted and (lot.holdKind == "None" or lot.holdKind == "Business") and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit LotHeld
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.uncertainItems' = lot.uncertainItems + batchItems
+                                    lot.hasUncertainItems' = true
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.holdKind' = "Business"
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_VERIFY_HOLD_A_KEEP_DEC] WHILE readyToSettle and isTerminalSettlement and isUncertain and verificationExhausted and (lot.holdKind == "None" or lot.holdKind == "Business") and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit LotHeld
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.uncertainItems' = lot.uncertainItems + batchItems
+                                    lot.hasUncertainItems' = true
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.holdKind' = "Business"
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_VERIFY_HOLD_B]          WHILE readyToSettle and isTerminalSettlement and isUncertain and verificationExhausted and (lot.holdKind == "Breakpoint" or lot.holdKind == "Both") and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit LotHeld
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.uncertainItems' = lot.uncertainItems + batchItems
+                                    lot.hasUncertainItems' = true
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.holdKind' = "Both"
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_VERIFY_HOLD_B_KEEP_DEC] WHILE readyToSettle and isTerminalSettlement and isUncertain and verificationExhausted and (lot.holdKind == "Breakpoint" or lot.holdKind == "Both") and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit LotHeld
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.uncertainItems' = lot.uncertainItems + batchItems
+                                    lot.hasUncertainItems' = true
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.holdKind' = "Both"
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_NEXT_BP_NONE]           WHILE readyToSettle and not isTerminalSettlement and mustParkNextHop and (lot.holdKind == "None" or lot.holdKind == "Breakpoint") and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit BreakpointDispatchParked
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.pendingBreakpointItems' = lot.pendingBreakpointItems + batchItems
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount + 1
+                                    lot.holdKind' = "Breakpoint"
+                                    lot.stepToNextOutcomeArmed' = false
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_NEXT_BP_NONE_KEEP_DEC]  WHILE readyToSettle and not isTerminalSettlement and mustParkNextHop and (lot.holdKind == "None" or lot.holdKind == "Breakpoint") and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit BreakpointDispatchParked
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.pendingBreakpointItems' = lot.pendingBreakpointItems + batchItems
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount + 1
+                                    lot.holdKind' = "Breakpoint"
+                                    lot.stepToNextOutcomeArmed' = false
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_NEXT_BP_BIZ]            WHILE readyToSettle and not isTerminalSettlement and mustParkNextHop and (lot.holdKind == "Business" or lot.holdKind == "Both") and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit BreakpointDispatchParked
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.pendingBreakpointItems' = lot.pendingBreakpointItems + batchItems
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount + 1
+                                    lot.holdKind' = "Both"
+                                    lot.stepToNextOutcomeArmed' = false
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_NEXT_BP_BIZ_KEEP_DEC]   WHILE readyToSettle and not isTerminalSettlement and mustParkNextHop and (lot.holdKind == "Business" or lot.holdKind == "Both") and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit BreakpointDispatchParked
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.pendingBreakpointItems' = lot.pendingBreakpointItems + batchItems
+                                    lot.activeHoldsCount' = lot.activeHoldsCount + 1
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount + 1
+                                    lot.holdKind' = "Both"
+                                    lot.stepToNextOutcomeArmed' = false
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_NEXT_HOP_GO]            WHILE readyToSettle and not isTerminalSettlement and not mustParkNextHop and runnableForNextHop and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems
+                                    lot.pendingBreakpointItems' = 0
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_NEXT_HOP_GO_KEEP_DEC]   WHILE readyToSettle and not isTerminalSettlement and not mustParkNextHop and runnableForNextHop and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit FeedbackSettled
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems
+                                    lot.pendingBreakpointItems' = 0
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_NEXT_HOP_DEFERRED]      WHILE readyToSettle and not isTerminalSettlement and not mustParkNextHop and not runnableForNextHop and clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit BreakpointDispatchParked
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.pendingBreakpointItems' = lot.pendingBreakpointItems + batchItems
+                                    lot.activeHoldsCount' = lot.activeHoldsCount
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                    lot.holdKind' = lot.holdKind
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = false
+                                    lot.decisionTimerActive' = false
+                                    lot.decisionTimedOut' = false
+                                    lot.allItemsSettled' = false
+
+  [LOT_FB_NEXT_HOP_DEF_KEEP_DEC]  WHILE readyToSettle and not isTerminalSettlement and not mustParkNextHop and not runnableForNextHop and not clearsDecision
+                                  WHEN SettleFeedback
+                                  SHALL emit BreakpointDispatchParked
+                                  post:
+                                    lot.lotPhase' = "Active"
+                                    lot.inFlightItems' = lot.inFlightItems - batchItems
+                                    lot.pendingBreakpointItems' = lot.pendingBreakpointItems + batchItems
+                                    lot.activeHoldsCount' = lot.activeHoldsCount
+                                    lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                    lot.holdKind' = lot.holdKind
+                                    lot.historyVisitCount' = lot.historyVisitCount + 1
+                                    lot.decisionPending' = lot.decisionPending
+                                    lot.decisionTimerActive' = lot.decisionTimerActive
+                                    lot.decisionTimedOut' = lot.decisionTimedOut
+                                    lot.allItemsSettled' = false

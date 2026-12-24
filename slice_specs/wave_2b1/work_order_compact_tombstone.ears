@@ -1,0 +1,49 @@
+# @req: REQ-3.2, REQ-3.3
+slice WorkOrder.CompactTombstone
+
+where:
+  isUninit     = wo.phase == "Uninitialized" as "work order not yet activated"
+  isActive     = wo.phase == "Active"        as "work order still active"
+  isHeld       = wo.phase == "Held"          as "work order still held"
+  isTerminal   = wo.phase == "Terminal"      as "work order in terminal hot retention"
+  isTombstoned = wo.phase == "Tombstoned"    as "work order already tombstoned"
+
+axioms:
+  [AX-WO-PHASE-SYNC] ALWAYS ((wo.phase == "Uninitialized" and not wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0) or ((wo.phase == "Active" or wo.phase == "Held") and wo.recordExists and not wo.tombstoned and not wo.tombstoneTimerActive) or (wo.phase == "Terminal" and wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and wo.activeWipItems == 0) or (wo.phase == "Tombstoned" and not wo.recordExists and wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0))
+
+rules:
+  [WO_TOMB_UNINIT]         IF isUninit
+                           WHEN CompactTombstone
+                           THEN SHALL reject request with WORKORDER_NOT_ACTIVE
+
+  [WO_TOMB_STILL_ACTIVE]   IF isActive
+                           WHEN CompactTombstone
+                           THEN SHALL reject request with INVALID_STATE
+
+  [WO_TOMB_STILL_HELD]     IF isHeld
+                           WHEN CompactTombstone
+                           THEN SHALL reject request with INVALID_STATE
+
+  [WO_TOMB_TOO_EARLY]      IF isTerminal and not gracePeriodElapsed
+                           WHEN CompactTombstone
+                           THEN SHALL reject request with WORKORDER_GRACE_PERIOD_NOT_ELAPSED
+
+  [WO_TOMB_IDEMPOTENT]     WHILE isTombstoned
+                           WHEN CompactTombstone
+                           SHALL succeed-empty
+                           post:
+                             wo.phase' = wo.phase
+                             wo.recordExists' = wo.recordExists
+                             wo.tombstoned' = wo.tombstoned
+                             wo.feederBlockedBy' = wo.feederBlockedBy
+                             wo.tombstoneTimerActive' = false
+
+  [WO_TOMB_COMPACTED]      WHILE isTerminal and gracePeriodElapsed
+                           WHEN CompactTombstone
+                           SHALL emit WorkOrderTombstoned
+                           post:
+                             wo.phase' = "Tombstoned"
+                             wo.recordExists' = false
+                             wo.tombstoned' = true
+                             wo.feederBlockedBy' = "None"
+                             wo.tombstoneTimerActive' = false

@@ -1,0 +1,37 @@
+# @req: REQ-5.3, REQ-5.4, REQ-6.2
+slice EquipmentManager.OnRecoveryCompleted
+
+where:
+  fanoutStalled = area.genSyncPhase == "FanoutInProgress" and not area.fanoutHookActive as "crashed mid-fanout with cached GEN|v1 proof"
+
+axioms:
+  [AX-EM-FANOUT] ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-COUNTS] ALWAYS (area.queuedCount >= 0 and area.inFlightCount >= 0 and area.heldVerificationCount >= 0 and area.heldVerificationCount <= area.inFlightCount and area.pendingHostAcks >= 0)
+  [AX-EM-GEN]    ALWAYS area.authGen >= 1
+
+rules:
+  [EM_REC_NOOP]          WHILE not fanoutStalled
+                         WHEN OnRecoveryCompleted
+                         SHALL succeed-empty
+                         post:
+                           area.genSyncPhase' = area.genSyncPhase
+                           area.fanoutHookActive' = area.fanoutHookActive
+                           area.occupancyMode' = area.occupancyMode
+
+  [EM_REC_REDRIVE_HOSTS] WHILE fanoutStalled and hasActiveHosts
+                         WHEN OnRecoveryCompleted
+                         SHALL transition area.fanoutHookActive -> true
+                         post:
+                           area.genSyncPhase' = "FanoutInProgress"
+                           area.fanoutHookActive' = true
+                           area.occupancyMode' = area.occupancyMode
+
+  [EM_REC_NO_HOSTS_DONE] WHILE fanoutStalled and not hasActiveHosts
+                         WHEN OnRecoveryCompleted
+                         SHALL transition area.genSyncPhase -> "Idle"
+                         post:
+                           area.genSyncPhase' = "Idle"
+                           area.fanoutHookActive' = false
+                           area.admissionMode' = "Open"
+                           area.pendingHostAcks' = 0
+                           area.occupancyMode' = area.occupancyMode

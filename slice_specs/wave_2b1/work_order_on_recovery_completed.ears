@@ -1,0 +1,25 @@
+# @req: REQ-3.1, REQ-3.3
+slice WorkOrder.OnRecoveryCompleted
+
+where:
+  needsTimerRearm = wo.phase == "Terminal" and not wo.tombstoneTimerActive as "terminal order recovered after crash without live tombstone timer"
+
+axioms:
+  [AX-WO-PHASE-SYNC] ALWAYS ((wo.phase == "Uninitialized" and not wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0) or ((wo.phase == "Active" or wo.phase == "Held") and wo.recordExists and not wo.tombstoned and not wo.tombstoneTimerActive) or (wo.phase == "Terminal" and wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and wo.activeWipItems == 0) or (wo.phase == "Tombstoned" and not wo.recordExists and wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0))
+
+rules:
+  [WO_REC_NOOP]        WHILE not needsTimerRearm
+                       WHEN OnRecoveryCompleted
+                       SHALL succeed-empty
+                       post:
+                         wo.phase' = wo.phase
+                         wo.feederBlockedBy' = wo.feederBlockedBy
+                         wo.tombstoneTimerActive' = wo.tombstoneTimerActive
+
+  [WO_REC_REARM_TOMB]  WHILE needsTimerRearm
+                       WHEN OnRecoveryCompleted
+                       SHALL transition wo.tombstoneTimerActive -> true
+                       post:
+                         wo.phase' = wo.phase
+                         wo.feederBlockedBy' = wo.feederBlockedBy
+                         wo.tombstoneTimerActive' = true

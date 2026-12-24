@@ -1,0 +1,228 @@
+# @req: REQ-3.4, REQ-3.6
+# R-14 full-dimension guards: item + byte CONWIP ceilings (fail-closed on missing upperBoundBytes when maxInFlightBytesEnabled),
+# actual item/amount/byte bounds, and finite totalRegisteredItems & totalRegisteredAmountMinor conservation.
+slice WorkOrder.AdvanceFeederCursor
+
+where:
+  isUninit             = wo.phase == "Uninitialized"                                                          as "work order not activated"
+  isHeld               = wo.phase == "Held"                                                                   as "work order held"
+  isTerminal           = wo.phase == "Terminal"                                                               as "work order terminal"
+  isTombstoned         = wo.phase == "Tombstoned"                                                             as "work order tombstoned"
+  isActive             = wo.phase == "Active"                                                                 as "work order active"
+  isDispatched         = outcomeKind == "Dispatched"                                                          as "slice dispatched to lot"
+  isBizRej             = outcomeKind == "BusinessRejected"                                                    as "slice deterministically rejected by business rules"
+  isNotAccepted        = outcomeKind == "NotAccepted"                                                         as "slice backpressured without cursor advance"
+  isStarved            = outcomeKind == "Starved"                                                             as "feeder source currently has no items"
+  boundPositive        = upperBoundItems > 0                                                                  as "declared item upper bound is strictly positive"
+  missingByteBound     = wo.maxInFlightBytesEnabled and not upperBoundBytesPresent                            as "byte CONWIP enabled but upperBoundBytes omitted (fail-closed)"
+  badByteBound         = upperBoundBytesPresent and upperBoundBytes <= 0                                      as "declared byte upper bound is non-positive"
+  pullBoundsValid      = boundPositive and not missingByteBound and not badByteBound                          as "item and byte pull upper bounds are valid"
+  conwipFits           = wo.activeWipItems + upperBoundItems <= wo.maxInFlightItems                           as "active WIP items plus upper bound fits item CONWIP ceiling"
+  byteConwipOver       = wo.maxInFlightBytesEnabled and upperBoundBytesPresent and wo.activeWipBytes + upperBoundBytes > wo.maxInFlightBytes as "active WIP bytes plus upper bound exceeds byte CONWIP ceiling"
+  conwipAllFits        = conwipFits and not byteConwipOver                                                    as "both item and byte CONWIP ceilings have headroom"
+  actualPositive       = actualItems > 0                                                                      as "actual slice item count is strictly positive"
+  amountNonNeg         = actualAmountMinor >= 0                                                               as "actual slice amountMinor is non-negative"
+  bytesNonNeg          = actualBytes >= 0                                                                     as "actual slice byteSize is non-negative"
+  entryNonNeg          = actualPositive and amountNonNeg and bytesNonNeg                                      as "dispatched entry items, amount, and bytes are valid"
+  withinBound          = actualItems <= upperBoundItems                                                       as "actual slice items fit declared upper bound"
+  overByteBound        = upperBoundBytesPresent and actualBytes > upperBoundBytes                             as "actual slice byteSize exceeds declared upperBoundBytes"
+  withinAllBounds      = withinBound and not overByteBound                                                    as "actual slice items and bytes fit declared upper bounds"
+  overFiniteItems      = wo.hasTotalRegisteredItems and wo.scannedItems + actualItems > wo.totalRegisteredItems as "scanned items would exceed finite totalRegisteredItems"
+  overFiniteAmount     = wo.hasTotalRegisteredAmountMinor and wo.scannedAmountMinor + actualAmountMinor > wo.totalRegisteredAmountMinor as "scanned amountMinor would exceed finite totalRegisteredAmountMinor"
+  withinFiniteTotals   = not overFiniteItems and not overFiniteAmount                                         as "scanned items and amount stay within finite registered totals"
+  blockedConwip        = blockedReason == "Conwip"                                                            as "backpressure caused by CONWIP"
+  alreadyConwip        = wo.feederBlockedBy == "Conwip"                                                       as "already recorded as blocked by CONWIP"
+  alreadyAreaFull      = wo.feederBlockedBy == "FirstAreaFull"                                                as "already recorded as blocked by first area capacity"
+  alreadyStarved       = wo.feederBlockedBy == "Starved"                                                      as "already recorded as starved"
+
+axioms:
+  [AX-WO-PHASE-SYNC] ALWAYS ((wo.phase == "Uninitialized" and not wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0 and wo.activeWipBytes == 0) or ((wo.phase == "Active" or wo.phase == "Held") and wo.recordExists and not wo.tombstoned and not wo.tombstoneTimerActive) or (wo.phase == "Terminal" and wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and wo.activeWipItems == 0) or (wo.phase == "Tombstoned" and not wo.recordExists and wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0))
+  [AX-WO-CONWIP]     ALWAYS (wo.activeWipItems == wo.inFlightItems + wo.uncertainHeldItems + wo.pendingBreakpointItems and wo.maxInFlightItems >= 1 and wo.activeWipItems <= wo.maxInFlightItems and wo.maxInFlightBytes >= 1 and (not wo.maxInFlightBytesEnabled or wo.activeWipBytes <= wo.maxInFlightBytes))
+  [AX-WO-SCAN-EQ]    ALWAYS (wo.scannedItems == wo.dispatchedItems + wo.businessRejectedItems and wo.dispatchedItems == wo.completedItems + wo.failedItems + wo.inFlightItems + wo.uncertainHeldItems + wo.pendingBreakpointItems and wo.scannedAmountMinor == wo.dispatchedAmountMinor + wo.businessRejectedAmountMinor and wo.dispatchedAmountMinor == wo.completedAmountMinor + wo.failedAmountMinor + wo.inFlightAmountMinor + wo.uncertainHeldAmountMinor + wo.pendingBreakpointAmountMinor and (not wo.hasTotalRegisteredItems or wo.scannedItems <= wo.totalRegisteredItems) and (not wo.hasTotalRegisteredAmountMinor or wo.scannedAmountMinor <= wo.totalRegisteredAmountMinor))
+
+rules:
+  [WO_FEED_UNINIT]             IF isUninit
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WORKORDER_NOT_ACTIVE
+
+  [WO_FEED_HELD]               IF isHeld
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WORKORDER_NOT_ACTIVE
+
+  [WO_FEED_TERMINAL]           IF isTerminal
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WORKORDER_NOT_ACTIVE
+
+  [WO_FEED_TOMBSTONED]         IF isTombstoned
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WORKORDER_NOT_ACTIVE
+
+  [WO_FEED_BAD_BOUND]          IF isActive and isDispatched and not boundPositive
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with INVALID_PULL_BUDGET
+
+  [WO_FEED_MISSING_BYTE_BOUND] IF isActive and isDispatched and boundPositive and missingByteBound
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with INVALID_PULL_BUDGET
+
+  [WO_FEED_BAD_BYTE_BOUND]     IF isActive and isDispatched and boundPositive and not missingByteBound and badByteBound
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with INVALID_PULL_BUDGET
+
+  [WO_FEED_CONWIP_FULL]        IF isActive and isDispatched and pullBoundsValid and not conwipFits
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WORKORDER_CONWIP_LIMIT_REACHED
+
+  [WO_FEED_BYTE_CONWIP_FULL]   IF isActive and isDispatched and pullBoundsValid and conwipFits and byteConwipOver
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WORKORDER_CONWIP_LIMIT_REACHED
+
+  [WO_FEED_DISP_NONPOS]        IF isActive and isDispatched and pullBoundsValid and conwipAllFits and not actualPositive
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with INVALID_PULL_BUDGET
+
+  [WO_FEED_DISP_NEG_AMOUNT]    IF isActive and isDispatched and pullBoundsValid and conwipAllFits and actualPositive and not amountNonNeg
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with INVALID_PULL_BUDGET
+
+  [WO_FEED_DISP_NEG_BYTES]     IF isActive and isDispatched and pullBoundsValid and conwipAllFits and actualPositive and amountNonNeg and not bytesNonNeg
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with INVALID_PULL_BUDGET
+
+  [WO_FEED_BIZ_NONPOS]         IF isActive and isBizRej and not actualPositive
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with INVALID_PULL_BUDGET
+
+  [WO_FEED_BIZ_NEG_AMOUNT]     IF isActive and isBizRej and actualPositive and not amountNonNeg
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with INVALID_PULL_BUDGET
+
+  [WO_FEED_OVER_BOUND]         IF isActive and isDispatched and pullBoundsValid and conwipAllFits and entryNonNeg and not withinBound
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with FEEDER_SLICE_EXCEEDS_BOUND
+
+  [WO_FEED_OVER_BYTE_BOUND]    IF isActive and isDispatched and pullBoundsValid and conwipAllFits and entryNonNeg and withinBound and overByteBound
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with FEEDER_SLICE_EXCEEDS_BOUND
+
+  [WO_FEED_DISP_DUP]           IF isActive and isDispatched and pullBoundsValid and conwipAllFits and entryNonNeg and withinAllBounds and itemAlreadyProcessed
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with FEEDER_ITEM_ALREADY_PROCESSED
+
+  [WO_FEED_BIZ_DUP]            IF isActive and isBizRej and actualPositive and amountNonNeg and itemAlreadyProcessed
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with FEEDER_ITEM_ALREADY_PROCESSED
+
+  [WO_FEED_DISP_OVER_TOT]      IF isActive and isDispatched and pullBoundsValid and conwipAllFits and entryNonNeg and withinAllBounds and not itemAlreadyProcessed and overFiniteItems
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WO_COUNT_MISMATCH
+
+  [WO_FEED_DISP_OVER_AMT_TOT]  IF isActive and isDispatched and pullBoundsValid and conwipAllFits and entryNonNeg and withinAllBounds and not itemAlreadyProcessed and not overFiniteItems and overFiniteAmount
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WO_COUNT_MISMATCH
+
+  [WO_FEED_BIZ_OVER_TOT]       IF isActive and isBizRej and actualPositive and amountNonNeg and not itemAlreadyProcessed and overFiniteItems
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WO_COUNT_MISMATCH
+
+  [WO_FEED_BIZ_OVER_AMT_TOT]   IF isActive and isBizRej and actualPositive and amountNonNeg and not itemAlreadyProcessed and not overFiniteItems and overFiniteAmount
+                               WHEN AdvanceFeederCursor
+                               THEN SHALL reject request with WO_COUNT_MISMATCH
+
+  [WO_FEED_BLK_CONWIP_SAME]    WHILE isActive and isNotAccepted and blockedConwip and alreadyConwip
+                               WHEN AdvanceFeederCursor
+                               SHALL succeed-empty
+                               post:
+                                 wo.feederBlockedBy' = wo.feederBlockedBy
+                                 wo.activeWipItems' = wo.activeWipItems
+                                 wo.activeWipBytes' = wo.activeWipBytes
+                                 wo.scannedItems' = wo.scannedItems
+                                 wo.dispatchedItems' = wo.dispatchedItems
+                                 wo.scannedAmountMinor' = wo.scannedAmountMinor
+                                 wo.dispatchedAmountMinor' = wo.dispatchedAmountMinor
+
+  [WO_FEED_BLK_CONWIP]         WHILE isActive and isNotAccepted and blockedConwip and not alreadyConwip
+                               WHEN AdvanceFeederCursor
+                               SHALL emit FeederCursorAdvanced
+                               post:
+                                 wo.feederBlockedBy' = "Conwip"
+                                 wo.activeWipItems' = wo.activeWipItems
+                                 wo.activeWipBytes' = wo.activeWipBytes
+                                 wo.scannedItems' = wo.scannedItems
+                                 wo.dispatchedItems' = wo.dispatchedItems
+                                 wo.scannedAmountMinor' = wo.scannedAmountMinor
+                                 wo.dispatchedAmountMinor' = wo.dispatchedAmountMinor
+
+  [WO_FEED_BLK_AREA_SAME]      WHILE isActive and isNotAccepted and not blockedConwip and alreadyAreaFull
+                               WHEN AdvanceFeederCursor
+                               SHALL succeed-empty
+                               post:
+                                 wo.feederBlockedBy' = wo.feederBlockedBy
+                                 wo.activeWipItems' = wo.activeWipItems
+                                 wo.activeWipBytes' = wo.activeWipBytes
+                                 wo.scannedItems' = wo.scannedItems
+                                 wo.dispatchedItems' = wo.dispatchedItems
+                                 wo.scannedAmountMinor' = wo.scannedAmountMinor
+                                 wo.dispatchedAmountMinor' = wo.dispatchedAmountMinor
+
+  [WO_FEED_BLK_AREA]           WHILE isActive and isNotAccepted and not blockedConwip and not alreadyAreaFull
+                               WHEN AdvanceFeederCursor
+                               SHALL emit FeederCursorAdvanced
+                               post:
+                                 wo.feederBlockedBy' = "FirstAreaFull"
+                                 wo.activeWipItems' = wo.activeWipItems
+                                 wo.activeWipBytes' = wo.activeWipBytes
+                                 wo.scannedItems' = wo.scannedItems
+                                 wo.dispatchedItems' = wo.dispatchedItems
+                                 wo.scannedAmountMinor' = wo.scannedAmountMinor
+                                 wo.dispatchedAmountMinor' = wo.dispatchedAmountMinor
+
+  [WO_FEED_STARVED_SAME]       WHILE isActive and isStarved and alreadyStarved
+                               WHEN AdvanceFeederCursor
+                               SHALL succeed-empty
+                               post:
+                                 wo.feederBlockedBy' = wo.feederBlockedBy
+                                 wo.activeWipItems' = wo.activeWipItems
+                                 wo.activeWipBytes' = wo.activeWipBytes
+                                 wo.scannedItems' = wo.scannedItems
+                                 wo.dispatchedItems' = wo.dispatchedItems
+                                 wo.scannedAmountMinor' = wo.scannedAmountMinor
+                                 wo.dispatchedAmountMinor' = wo.dispatchedAmountMinor
+
+  [WO_FEED_STARVED]            WHILE isActive and isStarved and not alreadyStarved
+                               WHEN AdvanceFeederCursor
+                               SHALL emit FeederCursorAdvanced
+                               post:
+                                 wo.feederBlockedBy' = "Starved"
+                                 wo.activeWipItems' = wo.activeWipItems
+                                 wo.activeWipBytes' = wo.activeWipBytes
+                                 wo.scannedItems' = wo.scannedItems
+                                 wo.dispatchedItems' = wo.dispatchedItems
+                                 wo.scannedAmountMinor' = wo.scannedAmountMinor
+                                 wo.dispatchedAmountMinor' = wo.dispatchedAmountMinor
+
+  [WO_FEED_BIZ_REJECTED]       WHILE isActive and isBizRej and actualPositive and amountNonNeg and not itemAlreadyProcessed and withinFiniteTotals
+                               WHEN AdvanceFeederCursor
+                               SHALL emit FeederCursorAdvanced
+                               post:
+                                 wo.feederBlockedBy' = "None"
+                                 wo.scannedItems' = wo.scannedItems + actualItems
+                                 wo.businessRejectedItems' = wo.businessRejectedItems + actualItems
+                                 wo.scannedAmountMinor' = wo.scannedAmountMinor + actualAmountMinor
+                                 wo.businessRejectedAmountMinor' = wo.businessRejectedAmountMinor + actualAmountMinor
+                                 wo.activeWipItems' = wo.activeWipItems
+                                 wo.activeWipBytes' = wo.activeWipBytes
+
+  [WO_FEED_DISPATCHED]         WHILE isActive and isDispatched and pullBoundsValid and conwipAllFits and entryNonNeg and withinAllBounds and not itemAlreadyProcessed and withinFiniteTotals
+                               WHEN AdvanceFeederCursor
+                               SHALL emit FeederCursorAdvanced
+                               post:
+                                 wo.feederBlockedBy' = "None"
+                                 wo.scannedItems' = wo.scannedItems + actualItems
+                                 wo.dispatchedItems' = wo.dispatchedItems + actualItems
+                                 wo.inFlightItems' = wo.inFlightItems + actualItems
+                                 wo.activeWipItems' = wo.activeWipItems + actualItems
+                                 wo.scannedAmountMinor' = wo.scannedAmountMinor + actualAmountMinor
+                                 wo.dispatchedAmountMinor' = wo.dispatchedAmountMinor + actualAmountMinor
+                                 wo.inFlightAmountMinor' = wo.inFlightAmountMinor + actualAmountMinor
+                                 wo.activeWipBytes' = wo.activeWipBytes + actualBytes

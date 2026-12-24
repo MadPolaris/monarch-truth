@@ -1,0 +1,41 @@
+# @req: REQ-5.3, REQ-5.4, REQ-5.5
+slice EquipmentHost.ApplyGenerationUpdate
+
+where:
+  signatureOk = proofValid                        as "GEN|v1 cryptographic signature valid"
+  freshProof  = proofNotExpired                   as "GEN|v1 proof not expired"
+  scopeOk     = scopeMatchesArea                  as "RotationScope applies to this host area"
+  advancing   = newGen > host.authGen             as "strictly higher generation (monotonic jump allowed)"
+  sameGen     = newGen == host.authGen            as "same generation idempotent replay"
+
+axioms:
+  [AX-EH-GEN-1] ALWAYS host.authGen >= 1
+
+rules:
+  [GEN_BAD_PROOF]     IF not signatureOk
+                      WHEN ApplyGenerationUpdate
+                      THEN SHALL reject request with INVALID_ISSUER_PROOF
+
+  [GEN_EXPIRED]       IF signatureOk and not freshProof
+                      WHEN ApplyGenerationUpdate
+                      THEN SHALL reject request with TOKEN_EXPIRED
+
+  [GEN_BAD_SCOPE]     IF signatureOk and freshProof and not scopeOk
+                      WHEN ApplyGenerationUpdate
+                      THEN SHALL reject request with GENERATION_SCOPE_MISMATCH
+
+  [GEN_REGRESSION]    IF signatureOk and freshProof and scopeOk and newGen < host.authGen
+                      WHEN ApplyGenerationUpdate
+                      THEN SHALL reject request with GENERATION_NOT_MONOTONIC
+
+  [GEN_IDEMPOTENT]    WHILE signatureOk and freshProof and scopeOk and sameGen
+                      WHEN ApplyGenerationUpdate
+                      SHALL succeed-empty
+                      post:
+                        host.authGen' = host.authGen
+
+  [GEN_ADVANCED]      WHILE signatureOk and freshProof and scopeOk and advancing
+                      WHEN ApplyGenerationUpdate
+                      SHALL emit AuthoritativeGenerationUpdated
+                      post:
+                        host.authGen' = newGen

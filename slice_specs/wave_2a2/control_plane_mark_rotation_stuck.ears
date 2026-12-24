@@ -1,0 +1,43 @@
+# @req: REQ-5.3, REQ-5.4
+slice ControlPlane.MarkRotationStuck
+
+where:
+  active        = cp.barrierActive                                                as "rotation barrier is active"
+  inInitiated   = cp.barrierPhase == "Initiated"                                  as "barrier still in Initiated phase"
+  alreadyMarked = cp.barrierPhase == "Stuck" or cp.barrierPhase == "Escalated"    as "barrier already marked Stuck or Escalated"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-PHASE-ENUM]   ALWAYS (cp.barrierPhase == "None" or cp.barrierPhase == "Initiated" or cp.barrierPhase == "Stuck" or cp.barrierPhase == "Escalated")
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+
+rules:
+  [CP_STUCK_NO_BARRIER]    IF not active
+                           WHEN MarkRotationStuck
+                           THEN SHALL reject request with ROTATION_NOT_ACTIVE
+
+  [CP_STUCK_TOO_EARLY]     IF active and inInitiated and not stuckElapsed
+                           WHEN MarkRotationStuck
+                           THEN SHALL reject request with ROTATION_STUCK_THRESHOLD_NOT_ELAPSED
+
+  [CP_STUCK_RESIGN_RETRY]  WHILE active and alreadyMarked
+                           WHEN MarkRotationStuck
+                           SHALL succeed-empty
+                           post:
+                             cp.barrierPhase' = cp.barrierPhase
+                             cp.barrierDriverActive' = true
+                             cp.targetGen' = cp.targetGen
+                             cp.currentGen' = cp.currentGen
+
+  [CP_STUCK_MARKED]        WHILE active and inInitiated and stuckElapsed
+                           WHEN MarkRotationStuck
+                           SHALL emit RotationStuckMarked
+                           post:
+                             cp.barrierActive' = true
+                             cp.barrierPhase' = "Stuck"
+                             cp.barrierDriverActive' = true
+                             cp.targetGen' = cp.targetGen
+                             cp.currentGen' = cp.currentGen

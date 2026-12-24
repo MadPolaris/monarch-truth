@@ -1,0 +1,71 @@
+# @req: REQ-5.5, REQ-6.1, REQ-6.2
+slice EquipmentManager.RegisterBatch
+
+where:
+  areaOpen       = area.admissionMode == "Open"                 as "area is open and not excluded awaiting GEN|v1 sync"
+  gate1Ok        = gate1Passed                                  as "optional Gate-1 PreAdmissionValidator succeeded"
+  freshBatch     = not duplicateRegistration                    as "processBatchId not already registered"
+  positiveItems  = itemCount > 0                                as "itemCount strictly positive"
+  positiveBytes  = byteSize > 0                                 as "byteSize strictly positive"
+  withinBatchCap = itemCount <= area.maxBatchItems              as "itemCount within maxBatchItems"
+  withinItemCap  = area.usedItems + itemCount <= area.maxItems  as "deducted items within maxItems"
+  withinByteCap  = area.usedBytes + byteSize <= area.maxBytes   as "deducted bytes within maxBytes"
+  wasEmpty       = area.occupancyMode == "Empty"                as "area occupancy was Empty prior to admission"
+
+axioms:
+  [AX-AREA-1]    ALWAYS area.usedItems <= area.maxItems
+  [AX-AREA-2]    ALWAYS area.usedBytes <= area.maxBytes
+  [AX-EM-FANOUT] ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-CAP]    ALWAYS (area.usedItems >= 0 and area.usedItems <= area.maxItems and area.usedBytes >= 0 and area.usedBytes <= area.maxBytes)
+  [AX-EM-COUNTS] ALWAYS (area.queuedCount >= 0 and area.inFlightCount >= 0 and area.heldVerificationCount >= 0 and area.heldVerificationCount <= area.inFlightCount and area.pendingHostAcks >= 0)
+
+rules:
+  [AREA_EXCLUDED]        IF not areaOpen
+                         WHEN RegisterBatch
+                         THEN SHALL reject request with AREA_EXCLUDED_AWAITING_SYNC
+
+  [AREA_GATE1_REJECT]    IF areaOpen and not gate1Ok
+                         WHEN RegisterBatch
+                         THEN SHALL reject request with PRE_ADMISSION_REJECTED
+
+  [AREA_DUP_REG]         IF areaOpen and gate1Ok and not freshBatch
+                         WHEN RegisterBatch
+                         THEN SHALL reject request with AREA_REGISTRATION_ALREADY_EXISTS
+
+  [AREA_EMPTY_BATCH]     IF areaOpen and gate1Ok and freshBatch and not positiveItems
+                         WHEN RegisterBatch
+                         THEN SHALL reject request with EMPTY_PROCESS_BATCH
+
+  [AREA_INVALID_BYTES]   IF areaOpen and gate1Ok and freshBatch and positiveItems and not positiveBytes
+                         WHEN RegisterBatch
+                         THEN SHALL reject request with INVALID_CAPACITY
+
+  [AREA_BATCH_LIMIT]     IF areaOpen and gate1Ok and freshBatch and positiveItems and positiveBytes and not withinBatchCap
+                         WHEN RegisterBatch
+                         THEN SHALL reject request with AREA_BATCH_ITEM_LIMIT_EXCEEDED
+
+  [AREA_ITEM_CAP]        IF areaOpen and gate1Ok and freshBatch and positiveItems and positiveBytes and withinBatchCap and not withinItemCap
+                         WHEN RegisterBatch
+                         THEN SHALL reject request with AREA_CAPACITY_EXCEEDED
+
+  [AREA_BYTE_CAP]        IF areaOpen and gate1Ok and freshBatch and positiveItems and positiveBytes and withinBatchCap and withinItemCap and not withinByteCap
+                         WHEN RegisterBatch
+                         THEN SHALL reject request with AREA_BYTE_CAPACITY_EXCEEDED
+
+  [AREA_ADMITTED]        WHILE areaOpen and gate1Ok and freshBatch and positiveItems and positiveBytes and withinBatchCap and withinItemCap and withinByteCap and wasEmpty
+                         WHEN RegisterBatch
+                         SHALL emit AreaBatchRegistered
+                         post:
+                           area.usedItems' = area.usedItems + itemCount
+                           area.usedBytes' = area.usedBytes + byteSize
+                           area.queuedCount' = area.queuedCount + 1
+                           area.occupancyMode' = "QueuedOnly"
+
+  [AREA_ADMITTED_ACTIVE] WHILE areaOpen and gate1Ok and freshBatch and positiveItems and positiveBytes and withinBatchCap and withinItemCap and withinByteCap and not wasEmpty
+                         WHEN RegisterBatch
+                         SHALL emit AreaBatchRegistered
+                         post:
+                           area.usedItems' = area.usedItems + itemCount
+                           area.usedBytes' = area.usedBytes + byteSize
+                           area.queuedCount' = area.queuedCount + 1
+                           area.occupancyMode' = area.occupancyMode

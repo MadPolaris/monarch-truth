@@ -1,0 +1,40 @@
+# @req: REQ-6.2
+slice EquipmentHost.ReportPostConditioningCompleted
+
+where:
+  eqMatches      = equipmentMatches                                       as "event equipmentId matches host"
+  replayDone     = alreadyApplied                                         as "(eabId, taskRunEpoch) conditioning already applied"
+  inPostCond     = host.occupancy == "PostConditioning"                   as "occupancy is PostConditioning"
+  staleEpoch     = evEpoch < host.taskRunEpoch or (inPostCond and evEpoch != host.taskRunEpoch) as "event epoch stale or mismatched"
+  phaseAndBatch  = inPostCond and batchMatches and evEpoch == host.taskRunEpoch                  as "valid post-conditioning phase, batch, and epoch"
+
+axioms:
+  [AX-EH-PC-1] ALWAYS (host.execState == "Idle" or host.occupancy == "Occupied")
+
+rules:
+  [PC_EQ_MISMATCH] IF not eqMatches
+                   WHEN ReportPostConditioningCompleted
+                   THEN SHALL reject request with INVALID_OCCUPANCY_TRANSITION
+
+  [PC_IDEMPOTENT]  WHILE eqMatches and replayDone
+                   WHEN ReportPostConditioningCompleted
+                   SHALL succeed-empty
+                   post:
+                     host.occupancy' = host.occupancy
+                     host.epochValid' = host.epochValid
+
+  [PC_STALE_EPOCH] IF eqMatches and not replayDone and staleEpoch
+                   WHEN ReportPostConditioningCompleted
+                   THEN SHALL reject request with STALE_TASK_RUN_EPOCH
+
+  [PC_BAD_PHASE]   IF eqMatches and not replayDone and not staleEpoch and not phaseAndBatch
+                   WHEN ReportPostConditioningCompleted
+                   THEN SHALL reject request with INVALID_OCCUPANCY_TRANSITION
+
+  [PC_RELEASED]    WHILE eqMatches and not replayDone and phaseAndBatch
+                   WHEN ReportPostConditioningCompleted
+                   SHALL emit PostConditioningCompletedRecorded
+                   post:
+                     host.execState' = "Idle"
+                     host.occupancy' = "Available"
+                     host.epochValid' = false

@@ -1,0 +1,94 @@
+# @req: REQ-3.1, REQ-3.2, REQ-3.3
+slice WorkOrder.TransitionPhase
+
+where:
+  isUninit       = wo.phase == "Uninitialized"          as "work order not yet activated"
+  isActive       = wo.phase == "Active"                 as "work order running"
+  isHeld         = wo.phase == "Held"                   as "work order held"
+  isTerminal     = wo.phase == "Terminal"               as "work order already terminal"
+  isTombstoned   = wo.phase == "Tombstoned"             as "work order already tombstoned"
+  liveOrder      = isActive or isHeld                   as "work order in mutable live phase"
+  toActive       = targetPhase == "Active"              as "requested transition to Active"
+  toHeld         = targetPhase == "Held"                as "requested transition to Held"
+  toTerminal     = targetPhase == "Terminal"            as "requested transition to Terminal"
+  toInvalid      = targetPhase == "Invalid"             as "invalid target phase"
+  wipDrained     = wo.activeWipItems == 0               as "no active WIP remaining before terminal transition"
+
+axioms:
+  [AX-WO-PHASE-SYNC] ALWAYS ((wo.phase == "Uninitialized" and not wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0) or ((wo.phase == "Active" or wo.phase == "Held") and wo.recordExists and not wo.tombstoned and not wo.tombstoneTimerActive) or (wo.phase == "Terminal" and wo.recordExists and not wo.tombstoned and wo.feederBlockedBy == "None" and wo.activeWipItems == 0) or (wo.phase == "Tombstoned" and not wo.recordExists and wo.tombstoned and wo.feederBlockedBy == "None" and not wo.tombstoneTimerActive and wo.activeWipItems == 0))
+  [AX-WO-CONWIP]     ALWAYS (wo.activeWipItems == wo.inFlightItems + wo.uncertainHeldItems + wo.pendingBreakpointItems and wo.maxInFlightItems >= 1 and wo.activeWipItems <= wo.maxInFlightItems)
+
+rules:
+  [WO_PHASE_UNINIT]          IF isUninit
+                             WHEN TransitionPhase
+                             THEN SHALL reject request with WORKORDER_NOT_ACTIVE
+
+  [WO_PHASE_TERMINAL_LOCK]   IF isTerminal
+                             WHEN TransitionPhase
+                             THEN SHALL reject request with INVALID_STATE
+
+  [WO_PHASE_TOMBSTONE_LOCK]  IF isTombstoned
+                             WHEN TransitionPhase
+                             THEN SHALL reject request with INVALID_STATE
+
+  [WO_PHASE_BAD_TARGET_ACT]  IF isActive and toInvalid
+                             WHEN TransitionPhase
+                             THEN SHALL reject request with INVALID_STATE
+
+  [WO_PHASE_BAD_TARGET_HLD]  IF isHeld and toInvalid
+                             WHEN TransitionPhase
+                             THEN SHALL reject request with INVALID_STATE
+
+  [WO_PHASE_WIP_NONZERO_ACT] IF isActive and toTerminal and not wipDrained
+                             WHEN TransitionPhase
+                             THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
+
+  [WO_PHASE_WIP_NONZERO_HLD] IF isHeld and toTerminal and not wipDrained
+                             WHEN TransitionPhase
+                             THEN SHALL reject request with WORKORDER_ACTIVE_WIP_NONZERO
+
+  [WO_PHASE_IDEMPOTENT_ACT]  WHILE isActive and toActive
+                             WHEN TransitionPhase
+                             SHALL succeed-empty
+                             post:
+                               wo.phase' = wo.phase
+                               wo.recordExists' = wo.recordExists
+                               wo.tombstoned' = wo.tombstoned
+                               wo.tombstoneTimerActive' = false
+
+  [WO_PHASE_IDEMPOTENT_HLD]  WHILE isHeld and toHeld
+                             WHEN TransitionPhase
+                             SHALL succeed-empty
+                             post:
+                               wo.phase' = wo.phase
+                               wo.recordExists' = wo.recordExists
+                               wo.tombstoned' = wo.tombstoned
+                               wo.tombstoneTimerActive' = false
+
+  [WO_PHASE_TO_HELD]         WHILE isActive and toHeld
+                             WHEN TransitionPhase
+                             SHALL emit WorkOrderPhaseChanged
+                             post:
+                               wo.phase' = "Held"
+                               wo.recordExists' = true
+                               wo.tombstoned' = false
+                               wo.tombstoneTimerActive' = false
+
+  [WO_PHASE_TO_ACTIVE]       WHILE isHeld and toActive
+                             WHEN TransitionPhase
+                             SHALL emit WorkOrderPhaseChanged
+                             post:
+                               wo.phase' = "Active"
+                               wo.recordExists' = true
+                               wo.tombstoned' = false
+                               wo.tombstoneTimerActive' = false
+
+  [WO_PHASE_TO_TERMINAL]     WHILE liveOrder and toTerminal and wipDrained
+                             WHEN TransitionPhase
+                             SHALL emit WorkOrderPhaseChanged
+                             post:
+                               wo.phase' = "Terminal"
+                               wo.recordExists' = true
+                               wo.tombstoned' = false
+                               wo.feederBlockedBy' = "None"
+                               wo.tombstoneTimerActive' = true

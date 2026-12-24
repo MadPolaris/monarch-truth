@@ -1,0 +1,63 @@
+# @req: REQ-6.2, REQ-6.3
+slice EquipmentManager.PullBatch
+
+where:
+  areaOpen     = area.admissionMode == "Open"                     as "area open for host dispatch"
+  slotFree     = area.inFlightCount < area.maxConcurrentBatches   as "in-flight batches below maxConcurrentBatches"
+  hasDemand    = area.queuedCount > 0 and cohortSize >= 1 and cohortSize <= area.queuedCount as "queued demand available for cohort pull"
+  lotPreserved = not lotIdMutated                                 as "AcrossWorkOrdersByGroupKey preserves every lotId"
+  wasHeld      = area.occupancyMode == "HeldForVerification"      as "another batch is currently held for verification"
+
+axioms:
+  [AX-EM-FANOUT] ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-CAP]    ALWAYS (area.usedItems >= 0 and area.usedItems <= area.maxItems and area.usedBytes >= 0 and area.usedBytes <= area.maxBytes)
+  [AX-EM-COUNTS] ALWAYS (area.queuedCount >= 0 and area.inFlightCount >= 0 and area.heldVerificationCount >= 0 and area.heldVerificationCount <= area.inFlightCount and area.pendingHostAcks >= 0)
+
+rules:
+  [EM_PULL_EXCLUDED]        IF not areaOpen
+                            WHEN PullBatch
+                            THEN SHALL reject request with AREA_EXCLUDED_AWAITING_SYNC
+
+  [EM_PULL_CONCURRENCY_MAX] IF areaOpen and not slotFree
+                            WHEN PullBatch
+                            THEN SHALL reject request with AREA_CONCURRENT_BATCHES_EXCEEDED
+
+  [EM_PULL_QUEUE_EMPTY]     IF areaOpen and slotFree and not hasDemand
+                            WHEN PullBatch
+                            THEN SHALL reject request with AREA_QUEUE_EMPTY
+
+  [EM_PULL_LOT_MUTATED]     IF areaOpen and slotFree and hasDemand and not lotPreserved
+                            WHEN PullBatch
+                            THEN SHALL reject request with CROSS_WORKORDER_LOT_MERGE_FORBIDDEN
+
+  [EM_PULL_GROUPED_ACTIVE]  WHILE areaOpen and slotFree and hasDemand and lotPreserved and groupedCohort and not wasHeld
+                            WHEN PullBatch
+                            SHALL emit AreaGroupingLoaded
+                            post:
+                              area.queuedCount' = area.queuedCount - cohortSize
+                              area.inFlightCount' = area.inFlightCount + 1
+                              area.occupancyMode' = "InFlightActive"
+
+  [EM_PULL_GROUPED_HELD]    WHILE areaOpen and slotFree and hasDemand and lotPreserved and groupedCohort and wasHeld
+                            WHEN PullBatch
+                            SHALL emit AreaGroupingLoaded
+                            post:
+                              area.queuedCount' = area.queuedCount - cohortSize
+                              area.inFlightCount' = area.inFlightCount + 1
+                              area.occupancyMode' = "HeldForVerification"
+
+  [EM_PULL_SINGLE_ACTIVE]   WHILE areaOpen and slotFree and hasDemand and lotPreserved and not groupedCohort and not wasHeld
+                            WHEN PullBatch
+                            SHALL emit AreaBatchPulled
+                            post:
+                              area.queuedCount' = area.queuedCount - cohortSize
+                              area.inFlightCount' = area.inFlightCount + 1
+                              area.occupancyMode' = "InFlightActive"
+
+  [EM_PULL_SINGLE_HELD]     WHILE areaOpen and slotFree and hasDemand and lotPreserved and not groupedCohort and wasHeld
+                            WHEN PullBatch
+                            SHALL emit AreaBatchPulled
+                            post:
+                              area.queuedCount' = area.queuedCount - cohortSize
+                              area.inFlightCount' = area.inFlightCount + 1
+                              area.occupancyMode' = "HeldForVerification"

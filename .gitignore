@@ -1,0 +1,10 @@
+# Derived BDD feature outputs (regenerated deterministically from .ears via emit-tests)
+**/generated_bdd/
+*.feature
+*.canonical.json
+
+# OS / editor artifacts
+.DS_Store
+**/.DS_Store
+*.swp
+*~

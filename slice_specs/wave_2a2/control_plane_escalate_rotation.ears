@@ -1,0 +1,48 @@
+# @req: REQ-5.4
+slice ControlPlane.EscalateRotation
+
+where:
+  active           = cp.barrierActive                     as "rotation barrier is active"
+  inInitiated      = cp.barrierPhase == "Initiated"       as "barrier has not yet reached Stuck"
+  inStuck          = cp.barrierPhase == "Stuck"           as "barrier is in Stuck phase"
+  alreadyEscalated = cp.barrierPhase == "Escalated"       as "barrier is already Escalated"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-PHASE-ENUM]   ALWAYS (cp.barrierPhase == "None" or cp.barrierPhase == "Initiated" or cp.barrierPhase == "Stuck" or cp.barrierPhase == "Escalated")
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+
+rules:
+  [CP_ESC_NO_BARRIER] IF not active
+                      WHEN EscalateRotation
+                      THEN SHALL reject request with ROTATION_NOT_ACTIVE
+
+  [CP_ESC_NOT_STUCK]  IF active and inInitiated
+                      WHEN EscalateRotation
+                      THEN SHALL reject request with ROTATION_NOT_STUCK
+
+  [CP_ESC_TOO_EARLY]  IF active and inStuck and not escalatedElapsed
+                      WHEN EscalateRotation
+                      THEN SHALL reject request with ROTATION_ESCALATE_THRESHOLD_NOT_ELAPSED
+
+  [CP_ESC_IDEMPOTENT] WHILE active and alreadyEscalated
+                      WHEN EscalateRotation
+                      SHALL succeed-empty
+                      post:
+                        cp.barrierPhase' = "Escalated"
+                        cp.barrierDriverActive' = true
+                        cp.currentGen' = cp.currentGen
+                        cp.exclusionState' = cp.exclusionState
+
+  [CP_ESC_RECORDED]   WHILE active and inStuck and escalatedElapsed
+                      WHEN EscalateRotation
+                      SHALL emit RotationEscalated
+                      post:
+                        cp.barrierActive' = true
+                        cp.barrierPhase' = "Escalated"
+                        cp.barrierDriverActive' = true
+                        cp.currentGen' = cp.currentGen
+                        cp.exclusionState' = cp.exclusionState

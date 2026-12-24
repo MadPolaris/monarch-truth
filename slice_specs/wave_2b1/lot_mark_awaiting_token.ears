@@ -1,0 +1,35 @@
+# @req: REQ-3.8, REQ-5.1, REQ-5.4
+slice Lot.MarkAwaitingToken
+
+where:
+  isUninit   = lot.lotPhase == "Uninitialized" as "lot not initialized"
+  isTerminal = lot.lotPhase == "Terminal"      as "lot already terminal"
+  isActive   = lot.lotPhase == "Active"        as "lot active"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or lot.pendingBreakpointItems == 0))
+
+rules:
+  [LOT_AWAIT_UNINIT]     IF isUninit
+                         WHEN MarkAwaitingToken
+                         THEN SHALL reject request with LOT_NOT_FOUND
+
+  [LOT_AWAIT_TERMINAL]   IF isTerminal
+                         WHEN MarkAwaitingToken
+                         THEN SHALL reject request with INVALID_STATE
+
+  [LOT_AWAIT_IDEMPOTENT] WHILE isActive and lot.awaitingToken
+                         WHEN MarkAwaitingToken
+                         SHALL succeed-empty
+                         post:
+                           lot.awaitingToken' = lot.awaitingToken
+                           lot.holdKind' = lot.holdKind
+
+  [LOT_AWAIT_MARKED]     WHILE isActive and not lot.awaitingToken
+                         WHEN MarkAwaitingToken
+                         SHALL emit LotTokenAwaitingMarked
+                         post:
+                           lot.awaitingToken' = true
+                           lot.holdKind' = lot.holdKind

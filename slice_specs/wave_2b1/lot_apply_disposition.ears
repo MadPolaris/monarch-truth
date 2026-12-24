@@ -1,0 +1,904 @@
+# @req: REQ-3.8, REQ-3.9, REQ-4.3, REQ-5.1
+# General AsyncJudgmentEvent.ApplyDisposition path (F-03 / REQ-4.3) resolving lot.uncertainItems
+# into terminal Succeeded/Failed buckets or Rework re-dispatch, optionally releasing a
+# verification-exhausted business hold without bypassing orthogonal holds, awaitingToken, or TTL expiry (C-09, C-10).
+# Atomic multi-event P0 lock:
+#   - When clearsVerificationHold == true, LotHoldReleased is persisted atomically alongside the primary outcome event.
+#   - LOT_ADISP_*_DRAIN rules MUST persist Effect.persist(Vector(FeedbackSettled, LotHoldReleased, BreakpointDispatchReleased, ProcessBatchDispatched))
+#     (or Vector(LotHoldReleased, BreakpointDispatchReleased, ProcessBatchDispatched) for Rework drain).
+#   - LOT_ADISP_REWORK_*_PARK* rules MUST park derived Rework dispatches via BreakpointDispatchParked (C-10: never increment inFlightItems when !isRunnable).
+#   - Every rule locks lot.historyVisitCount' = lot.historyVisitCount (C-09: manual disposition never fabricates physical HistorySummary visits).
+slice Lot.ApplyDisposition
+
+where:
+  isUninit         = lot.lotPhase == "Uninitialized"                                         as "lot not initialized"
+  isTerminal       = lot.lotPhase == "Terminal"                                              as "lot already terminal"
+  isActive         = lot.lotPhase == "Active"                                                as "lot active"
+  hasUncertain     = lot.hasUncertainItems and lot.uncertainItems > 0                        as "lot has uncertain items awaiting disposition"
+  validCount       = resolvedItems > 0 and resolvedItems <= lot.uncertainItems               as "positive conserved count within uncertainItems"
+  hasBizHold       = lot.activeHoldsCount > lot.breakpointHoldsCount                         as "at least one business hold is active"
+  hasBpHold        = lot.breakpointHoldsCount > 0                                            as "at least one breakpoint hold is active"
+  clearsLastBiz    = lot.activeHoldsCount - lot.breakpointHoldsCount == 1                    as "clearing verification hold removes the last remaining business hold"
+  holdClearValid   = not clearsVerificationHold or hasBizHold                                as "clearsVerificationHold only requested when a business hold is active"
+  ready            = isActive and lotMatches and attributionComplete and hasUncertain and validCount and outcomeConserved and holdClearValid as "all disposition preconditions satisfied"
+  clearsAllUnc     = resolvedItems == lot.uncertainItems                                     as "disposition drains all remaining uncertain items to zero"
+  isSucceeded      = resolutionClass == "Succeeded"                                          as "disposition settles uncertain items as Succeeded"
+  isFailed         = resolutionClass == "Failed"                                             as "disposition settles uncertain items as Failed"
+  isRework         = resolutionClass == "Rework"                                             as "disposition re-routes uncertain items to Rework"
+  keepHolds        = not clearsVerificationHold                                              as "disposition does not release any active hold"
+  clearToNone      = clearsVerificationHold and clearsLastBiz and not hasBpHold              as "releasing verification hold leaves zero active holds"
+  clearToBp        = clearsVerificationHold and clearsLastBiz and hasBpHold                  as "releasing verification hold leaves only breakpoint hold(s)"
+  clearKeepBiz     = clearsVerificationHold and not clearsLastBiz and not hasBpHold          as "releasing verification hold leaves other business hold(s)"
+  clearKeepBoth    = clearsVerificationHold and not clearsLastBiz and hasBpHold              as "releasing verification hold leaves both business and breakpoint holds"
+  holdNoneAfter    = (keepHolds and lot.holdKind == "None") or clearToNone                   as "zero active holds remain after disposition"
+  runnableAfter    = holdNoneAfter and not lot.awaitingToken and lot.tokenFresh              as "lot is orthogonally runnable with fresh cached TTL token after disposition"
+  hasPendingDrain  = lot.pendingBreakpointItems > 0                                          as "deferred pending breakpoint dispatches ready to drain"
+  itemsNowSettled  = clearsAllUnc and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.completedItems + lot.failedItems + resolvedItems == lot.totalItems as "all lot items now terminally settled"
+  unblockedAfter   = holdNoneAfter and not lot.awaitingToken and lot.waitingJoinCount == 0   as "zero holds, zero awaitingToken, and zero waitingJoin after disposition"
+  exactFinalClosed = itemsNowSettled and unblockedAfter                                      as "disposition closes exact lot conservation total with zero blockers"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or lot.pendingBreakpointItems == 0))
+
+rules:
+  [LOT_ADISP_UNINIT]                 IF isUninit
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with LOT_NOT_FOUND
+
+  [LOT_ADISP_TERMINAL]               IF isTerminal
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with INVALID_STATE
+
+  [LOT_ADISP_LOT_MISMATCH]           IF isActive and not lotMatches
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with LOT_ID_MISMATCH
+
+  [LOT_ADISP_MISSING_ATTR]           IF isActive and lotMatches and not attributionComplete
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with MISSING_AUDIT_ATTRIBUTION
+
+  [LOT_ADISP_NO_UNCERTAIN]           IF isActive and lotMatches and attributionComplete and not hasUncertain
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with INVALID_STATE
+
+  [LOT_ADISP_NONPOS_ITEMS]           IF isActive and lotMatches and attributionComplete and hasUncertain and resolvedItems <= 0
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [LOT_ADISP_OVER_UNCERTAIN]         IF isActive and lotMatches and attributionComplete and hasUncertain and resolvedItems > lot.uncertainItems
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [LOT_ADISP_BROKEN_CONS]            IF isActive and lotMatches and attributionComplete and hasUncertain and validCount and not outcomeConserved
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with OUTCOME_CONSERVATION_BROKEN
+
+  [LOT_ADISP_NO_BIZ_HOLD]            IF isActive and lotMatches and attributionComplete and hasUncertain and validCount and outcomeConserved and clearsVerificationHold and not hasBizHold
+                                     WHEN ApplyDisposition
+                                     THEN SHALL reject request with LOT_HOLD_NOT_FOUND
+
+  [LOT_ADISP_CLOSE_OK]               WHILE ready and isSucceeded and exactFinalClosed
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Terminal"
+                                       lot.tokenFresh' = false
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.activeBranchCount' = 0
+                                       lot.waitingJoinCount' = 0
+                                       lot.stepToNextOutcomeArmed' = false
+                                       lot.decisionPending' = false
+                                       lot.decisionTimerActive' = false
+                                       lot.decisionTimedOut' = false
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLOSE_FAIL]             WHILE ready and isFailed and exactFinalClosed
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Terminal"
+                                       lot.tokenFresh' = false
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.activeBranchCount' = 0
+                                       lot.waitingJoinCount' = 0
+                                       lot.stepToNextOutcomeArmed' = false
+                                       lot.decisionPending' = false
+                                       lot.decisionTimerActive' = false
+                                       lot.decisionTimedOut' = false
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_OK_KEEP]        WHILE ready and isSucceeded and itemsNowSettled and not exactFinalClosed and keepHolds
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = lot.holdKind
+                                       lot.activeHoldsCount' = lot.activeHoldsCount
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_OK_TO_NONE]     WHILE ready and isSucceeded and itemsNowSettled and not exactFinalClosed and clearToNone
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_OK_TO_BP]       WHILE ready and isSucceeded and itemsNowSettled and not exactFinalClosed and clearToBp
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Breakpoint"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_OK_KEEP_BIZ]    WHILE ready and isSucceeded and itemsNowSettled and not exactFinalClosed and clearKeepBiz
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Business"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_OK_KEEP_BOTH]   WHILE ready and isSucceeded and itemsNowSettled and not exactFinalClosed and clearKeepBoth
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Both"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_FAIL_KEEP]      WHILE ready and isFailed and itemsNowSettled and not exactFinalClosed and keepHolds
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = lot.holdKind
+                                       lot.activeHoldsCount' = lot.activeHoldsCount
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_FAIL_TO_NONE]   WHILE ready and isFailed and itemsNowSettled and not exactFinalClosed and clearToNone
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_FAIL_TO_BP]     WHILE ready and isFailed and itemsNowSettled and not exactFinalClosed and clearToBp
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Breakpoint"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_FAIL_KEEP_BIZ]  WHILE ready and isFailed and itemsNowSettled and not exactFinalClosed and clearKeepBiz
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Business"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_SETTLED_FAIL_KEEP_BOTH] WHILE ready and isFailed and itemsNowSettled and not exactFinalClosed and clearKeepBoth
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Both"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = true
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_OK_KEEP]          WHILE ready and isSucceeded and clearsAllUnc and not itemsNowSettled and keepHolds
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = lot.holdKind
+                                       lot.activeHoldsCount' = lot.activeHoldsCount
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_OK_DRAIN]         WHILE ready and isSucceeded and clearsAllUnc and not itemsNowSettled and clearToNone and runnableAfter and hasPendingDrain
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchReleased
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = 0
+                                       lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_OK_TO_NONE]       WHILE ready and isSucceeded and clearsAllUnc and not itemsNowSettled and clearToNone and not (runnableAfter and hasPendingDrain)
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_OK_TO_BP]         WHILE ready and isSucceeded and clearsAllUnc and not itemsNowSettled and clearToBp
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Breakpoint"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_OK_KEEP_BIZ]      WHILE ready and isSucceeded and clearsAllUnc and not itemsNowSettled and clearKeepBiz
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Business"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_OK_KEEP_BOTH]     WHILE ready and isSucceeded and clearsAllUnc and not itemsNowSettled and clearKeepBoth
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Both"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_FAIL_KEEP]        WHILE ready and isFailed and clearsAllUnc and not itemsNowSettled and keepHolds
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = lot.holdKind
+                                       lot.activeHoldsCount' = lot.activeHoldsCount
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_FAIL_DRAIN]       WHILE ready and isFailed and clearsAllUnc and not itemsNowSettled and clearToNone and runnableAfter and hasPendingDrain
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchReleased
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = 0
+                                       lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_FAIL_TO_NONE]     WHILE ready and isFailed and clearsAllUnc and not itemsNowSettled and clearToNone and not (runnableAfter and hasPendingDrain)
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_FAIL_TO_BP]       WHILE ready and isFailed and clearsAllUnc and not itemsNowSettled and clearToBp
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Breakpoint"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_FAIL_KEEP_BIZ]    WHILE ready and isFailed and clearsAllUnc and not itemsNowSettled and clearKeepBiz
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Business"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_CLEAR_FAIL_KEEP_BOTH]   WHILE ready and isFailed and clearsAllUnc and not itemsNowSettled and clearKeepBoth
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Both"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_OK_KEEP]        WHILE ready and isSucceeded and not clearsAllUnc and keepHolds
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = lot.holdKind
+                                       lot.activeHoldsCount' = lot.activeHoldsCount
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_OK_DRAIN]       WHILE ready and isSucceeded and not clearsAllUnc and clearToNone and runnableAfter and hasPendingDrain
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchReleased
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = 0
+                                       lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_OK_TO_NONE]     WHILE ready and isSucceeded and not clearsAllUnc and clearToNone and not (runnableAfter and hasPendingDrain)
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_OK_TO_BP]       WHILE ready and isSucceeded and not clearsAllUnc and clearToBp
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Breakpoint"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_OK_KEEP_BIZ]    WHILE ready and isSucceeded and not clearsAllUnc and clearKeepBiz
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Business"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_OK_KEEP_BOTH]   WHILE ready and isSucceeded and not clearsAllUnc and clearKeepBoth
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Both"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.completedItems' = lot.completedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_FAIL_KEEP]      WHILE ready and isFailed and not clearsAllUnc and keepHolds
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = lot.holdKind
+                                       lot.activeHoldsCount' = lot.activeHoldsCount
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_FAIL_DRAIN]     WHILE ready and isFailed and not clearsAllUnc and clearToNone and runnableAfter and hasPendingDrain
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchReleased
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = 0
+                                       lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_FAIL_TO_NONE]   WHILE ready and isFailed and not clearsAllUnc and clearToNone and not (runnableAfter and hasPendingDrain)
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_FAIL_TO_BP]     WHILE ready and isFailed and not clearsAllUnc and clearToBp
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Breakpoint"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_FAIL_KEEP_BIZ]  WHILE ready and isFailed and not clearsAllUnc and clearKeepBiz
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Business"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_PARTIAL_FAIL_KEEP_BOTH] WHILE ready and isFailed and not clearsAllUnc and clearKeepBoth
+                                     WHEN ApplyDisposition
+                                     SHALL emit FeedbackSettled
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Both"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.failedItems' = lot.failedItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_CLEAR_DRAIN]     WHILE ready and isRework and clearsAllUnc and runnableAfter and hasPendingDrain
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchReleased
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.pendingBreakpointItems' = 0
+                                       lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_CLEAR_RUN]       WHILE ready and isRework and clearsAllUnc and runnableAfter and not hasPendingDrain
+                                     WHEN ApplyDisposition
+                                     SHALL emit ProcessBatchDispatched
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.pendingBreakpointItems' = 0
+                                       lot.inFlightItems' = lot.inFlightItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_CLEAR_PARK_KEEP] WHILE ready and isRework and clearsAllUnc and not runnableAfter and keepHolds
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = lot.holdKind
+                                       lot.activeHoldsCount' = lot.activeHoldsCount
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_CLEAR_PARK_NONE] WHILE ready and isRework and clearsAllUnc and not runnableAfter and clearToNone
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_CLEAR_PARK_BP]   WHILE ready and isRework and clearsAllUnc and clearToBp
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Breakpoint"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_CLEAR_PARK_BIZ]  WHILE ready and isRework and clearsAllUnc and clearKeepBiz
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Business"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_CLEAR_PARK_BOTH] WHILE ready and isRework and clearsAllUnc and clearKeepBoth
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Both"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = 0
+                                       lot.hasUncertainItems' = false
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_PART_DRAIN]      WHILE ready and isRework and not clearsAllUnc and runnableAfter and hasPendingDrain
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchReleased
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.pendingBreakpointItems' = 0
+                                       lot.inFlightItems' = lot.inFlightItems + lot.pendingBreakpointItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_PART_RUN]        WHILE ready and isRework and not clearsAllUnc and runnableAfter and not hasPendingDrain
+                                     WHEN ApplyDisposition
+                                     SHALL emit ProcessBatchDispatched
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.pendingBreakpointItems' = 0
+                                       lot.inFlightItems' = lot.inFlightItems + resolvedItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_PART_PARK_KEEP]  WHILE ready and isRework and not clearsAllUnc and not runnableAfter and keepHolds
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = lot.holdKind
+                                       lot.activeHoldsCount' = lot.activeHoldsCount
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_PART_PARK_NONE]  WHILE ready and isRework and not clearsAllUnc and not runnableAfter and clearToNone
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "None"
+                                       lot.activeHoldsCount' = 0
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_PART_PARK_BP]    WHILE ready and isRework and not clearsAllUnc and clearToBp
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Breakpoint"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = false
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_PART_PARK_BIZ]   WHILE ready and isRework and not clearsAllUnc and clearKeepBiz
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Business"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = 0
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount
+
+  [LOT_ADISP_REWORK_PART_PARK_BOTH]  WHILE ready and isRework and not clearsAllUnc and clearKeepBoth
+                                     WHEN ApplyDisposition
+                                     SHALL emit BreakpointDispatchParked
+                                     post:
+                                       lot.lotPhase' = "Active"
+                                       lot.holdKind' = "Both"
+                                       lot.activeHoldsCount' = lot.activeHoldsCount - 1
+                                       lot.breakpointHoldsCount' = lot.breakpointHoldsCount
+                                       lot.decisionTimedOut' = lot.decisionTimedOut
+                                       lot.uncertainItems' = lot.uncertainItems - resolvedItems
+                                       lot.hasUncertainItems' = true
+                                       lot.pendingBreakpointItems' = lot.pendingBreakpointItems + resolvedItems
+                                       lot.inFlightItems' = lot.inFlightItems
+                                       lot.allItemsSettled' = false
+                                       lot.historyVisitCount' = lot.historyVisitCount

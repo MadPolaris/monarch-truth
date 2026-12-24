@@ -1,0 +1,36 @@
+# @req: REQ-3.9, REQ-3.10
+# ES contract (R-12): ClearBreakpointWait removes the active runtime tracking entry for (lotId, holdId)
+# and resets transient tracking fields (bpWaitTracked -> false, bpWaitTimerActive -> false) while leaving
+# durable cp.bpWaitLevel untouched (zero durable mutation without event).
+slice ControlPlane.ClearBreakpointWait
+
+where:
+  tracked = cp.bpWaitTracked as "active breakpoint wait entry exists in runtime queue"
+
+axioms:
+  [AX-CP-BP-TIMER] ALWAYS ((not cp.bpWaitTracked and not cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel != "Escalated60m" and cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel == "Escalated60m" and not cp.bpWaitTimerActive))
+
+rules:
+  [CP_BP_CLEAR_NOOP]       WHILE not tracked
+                           WHEN ClearBreakpointWait
+                           SHALL succeed-empty
+                           post:
+                             cp.bpWaitTracked' = false
+                             cp.bpWaitTimerActive' = false
+                             cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_BP_CLEAR_STOP_TIMER] WHILE tracked and cp.bpWaitTimerActive
+                           WHEN ClearBreakpointWait
+                           SHALL transition cp.bpWaitTimerActive -> false
+                           post:
+                             cp.bpWaitTracked' = false
+                             cp.bpWaitTimerActive' = false
+                             cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_BP_CLEAR_AFTER_60M]  WHILE tracked and not cp.bpWaitTimerActive
+                           WHEN ClearBreakpointWait
+                           SHALL transition cp.bpWaitTracked -> false
+                           post:
+                             cp.bpWaitTracked' = false
+                             cp.bpWaitTimerActive' = false
+                             cp.bpWaitLevel' = cp.bpWaitLevel

@@ -1,0 +1,54 @@
+# @req: REQ-3.7, REQ-4.2, REQ-5.1
+# Recovery note: OnRecoveryCompleted also re-pushes active durable pendingBreakpointDispatches to ControlPlane (TrackBreakpointWait)
+# asynchronously so ControlPlane rehydrates its transient wait-timer queue after a ControlPlane restart (R-12).
+slice Lot.OnRecoveryCompleted
+
+where:
+  needsDecisionRearm = lot.lotPhase == "Active" and lot.inFlightItems > 0 and hasInFlightDecisionBatch and not lot.decisionTimerActive and not lot.decisionTimedOut as "active lot recovered with durable in-flight decision-point batch not yet timed out; re-arm transient timeout window"
+  needsTokenRestore  = lot.lotPhase == "Active" and not lot.tokenFresh and cachedTokenNotExpired and (lot.awaitingToken or lot.holdKind != "None" or lot.pendingBreakpointItems == 0) as "active lot recovered whose persisted FencingToken is still unexpired against wall clock"
+
+axioms:
+  [AX-LOT-PHASE] ALWAYS ((lot.lotPhase == "Uninitialized" and lot.totalItems == 0 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and not lot.allItemsSettled and not lot.hasUncertainItems and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems == 0 and lot.failedItems == 0 and lot.uncertainItems == 0 and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0) or (lot.lotPhase == "Active" and lot.totalItems >= 1 and lot.activeBranchCount >= 1 and lot.waitingJoinCount <= lot.activeBranchCount and (lot.waitingJoinCount == 0 or lot.activeBranchCount >= 2) and (lot.decisionPending == lot.decisionTimerActive) and (not lot.decisionPending or lot.inFlightItems > 0) and (not lot.decisionTimedOut or (lot.inFlightItems > 0 and not lot.decisionPending and not lot.decisionTimerActive and (lot.holdKind == "Business" or lot.holdKind == "Both"))) and ((lot.hasUncertainItems and lot.uncertainItems > 0) or (not lot.hasUncertainItems and lot.uncertainItems == 0)) and ((lot.allItemsSettled and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.completedItems + lot.failedItems == lot.totalItems) or (not lot.allItemsSettled and (lot.inFlightItems > 0 or lot.pendingBreakpointItems > 0 or lot.uncertainItems > 0 or lot.completedItems + lot.failedItems < lot.totalItems)))) or (lot.lotPhase == "Terminal" and lot.totalItems >= 1 and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0 and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.inFlightItems == 0 and lot.pendingBreakpointItems == 0 and lot.uncertainItems == 0 and lot.activeBranchCount == 0 and lot.waitingJoinCount == 0 and lot.completedItems + lot.failedItems == lot.totalItems))
+  [AX-LOT-HOLD]  ALWAYS (lot.breakpointHoldsCount >= 0 and lot.activeHoldsCount >= lot.breakpointHoldsCount and ((lot.holdKind == "None" and lot.activeHoldsCount == 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Business" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == 0) or (lot.holdKind == "Breakpoint" and lot.activeHoldsCount > 0 and lot.breakpointHoldsCount == lot.activeHoldsCount) or (lot.holdKind == "Both" and lot.activeHoldsCount > lot.breakpointHoldsCount and lot.breakpointHoldsCount > 0)))
+  [AX-LOT-CONS]  ALWAYS (lot.completedItems + lot.failedItems + lot.uncertainItems + lot.inFlightItems + lot.pendingBreakpointItems <= lot.totalItems and ((lot.awaitingToken or lot.holdKind != "None" or not lot.tokenFresh) or lot.pendingBreakpointItems == 0))
+
+rules:
+  [LOT_REC_NOOP]            WHILE not needsDecisionRearm and not needsTokenRestore
+                            WHEN OnRecoveryCompleted
+                            SHALL succeed-empty
+                            post:
+                              lot.lotPhase' = lot.lotPhase
+                              lot.decisionPending' = lot.decisionPending
+                              lot.decisionTimerActive' = lot.decisionTimerActive
+                              lot.decisionTimedOut' = lot.decisionTimedOut
+                              lot.tokenFresh' = lot.tokenFresh
+
+  [LOT_REC_REARM_TIMER]     WHILE needsDecisionRearm and not needsTokenRestore
+                            WHEN OnRecoveryCompleted
+                            SHALL transition lot.decisionTimerActive -> true
+                            post:
+                              lot.lotPhase' = lot.lotPhase
+                              lot.decisionPending' = true
+                              lot.decisionTimerActive' = true
+                              lot.decisionTimedOut' = lot.decisionTimedOut
+                              lot.tokenFresh' = lot.tokenFresh
+
+  [LOT_REC_RESTORE_TOKEN]   WHILE not needsDecisionRearm and needsTokenRestore
+                            WHEN OnRecoveryCompleted
+                            SHALL transition lot.tokenFresh -> true
+                            post:
+                              lot.lotPhase' = lot.lotPhase
+                              lot.decisionPending' = lot.decisionPending
+                              lot.decisionTimerActive' = lot.decisionTimerActive
+                              lot.decisionTimedOut' = lot.decisionTimedOut
+                              lot.tokenFresh' = true
+
+  [LOT_REC_REARM_AND_TOKEN] WHILE needsDecisionRearm and needsTokenRestore
+                            WHEN OnRecoveryCompleted
+                            SHALL transition lot.decisionTimerActive -> true
+                            post:
+                              lot.lotPhase' = lot.lotPhase
+                              lot.decisionPending' = true
+                              lot.decisionTimerActive' = true
+                              lot.decisionTimedOut' = lot.decisionTimedOut
+                              lot.tokenFresh' = true

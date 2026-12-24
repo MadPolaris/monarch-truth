@@ -1,0 +1,55 @@
+# @req: REQ-5.3, REQ-5.4, REQ-3.9, REQ-3.10
+# ES recovery contract (R-12):
+#   - Rotation barriers are durable in ControlPlaneState (barrierActive/barrierPhase/targetGen/pendingAreasCount);
+#     on post-crash recovery (all transient fields at resetValue: barrierDriverActive=false, bpWaitTracked=false,
+#     bpWaitTimerActive=false), OnRecoveryCompleted re-drives any active barrier (barrierDriverActive' = true).
+#   - Breakpoint wait escalation levels (bpWaitLevel) are durable via cp.BreakpointWaitEscalated.v1; active parked
+#     wait ownership lives durably in LotEntity (BreakpointDispatchParked), which re-pushes TrackBreakpointWait to
+#     rehydrate ControlPlane's transient wait-timer queue against durable cp.bpWaitLevel without smuggling state.
+slice ControlPlane.OnRecoveryCompleted
+
+where:
+  postCrash      = not cp.barrierDriverActive and not cp.bpWaitTracked and not cp.bpWaitTimerActive as "all transient runtime fields are at post-crash resetValue"
+  stalledBarrier = cp.barrierActive and postCrash                                                   as "active barrier recovered after crash without running driver loop"
+
+axioms:
+  [AX-CP-1]            ALWAYS cp.currentGen >= 1
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS ((cp.barrierActive or not cp.barrierDriverActive) and ((not cp.barrierActive or cp.barrierDriverActive) or (not cp.bpWaitTracked and not cp.bpWaitTimerActive)))
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive and cp.targetGen == 0 and cp.pendingAreasCount == 0) or (cp.barrierActive and cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
+  [AX-CP-BP-TIMER]     ALWAYS ((not cp.bpWaitTracked and not cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel != "Escalated60m" and cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel == "Escalated60m" and not cp.bpWaitTimerActive))
+
+rules:
+  [CP_REC_NOOP]            WHILE postCrash and not cp.barrierActive
+                           WHEN OnRecoveryCompleted
+                           SHALL succeed-empty
+                           post:
+                             cp.barrierActive' = cp.barrierActive
+                             cp.barrierPhase' = cp.barrierPhase
+                             cp.barrierDriverActive' = false
+                             cp.bpWaitTracked' = false
+                             cp.bpWaitTimerActive' = false
+                             cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_REC_REDRIVE_BARRIER] WHILE stalledBarrier
+                           WHEN OnRecoveryCompleted
+                           SHALL transition cp.barrierDriverActive -> true
+                           post:
+                             cp.barrierActive' = cp.barrierActive
+                             cp.barrierPhase' = cp.barrierPhase
+                             cp.barrierDriverActive' = true
+                             cp.bpWaitTracked' = false
+                             cp.bpWaitTimerActive' = false
+                             cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_REC_ALREADY_LIVE]    WHILE not postCrash
+                           WHEN OnRecoveryCompleted
+                           SHALL succeed-empty
+                           post:
+                             cp.barrierActive' = cp.barrierActive
+                             cp.barrierPhase' = cp.barrierPhase
+                             cp.barrierDriverActive' = cp.barrierDriverActive
+                             cp.bpWaitTracked' = cp.bpWaitTracked
+                             cp.bpWaitTimerActive' = cp.bpWaitTimerActive
+                             cp.bpWaitLevel' = cp.bpWaitLevel

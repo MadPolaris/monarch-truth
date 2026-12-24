@@ -1,0 +1,38 @@
+# @req: REQ-5.4, REQ-5.5
+slice EquipmentManager.RecordHostGenerationAck
+
+where:
+  fanoutLive = area.genSyncPhase == "FanoutInProgress" and area.fanoutHookActive as "active host fanout barrier is running"
+  matches    = ackGen == area.authGen and hostPending and area.pendingHostAcks > 0 as "ack matches current generation and pending host"
+  lastHost   = area.pendingHostAcks == 1                                         as "last pending host acknowledged or passivated"
+
+axioms:
+  [AX-EM-FANOUT] ALWAYS (area.genSyncPhase == "FanoutInProgress" or not area.fanoutHookActive)
+  [AX-EM-COUNTS] ALWAYS (area.queuedCount >= 0 and area.inFlightCount >= 0 and area.heldVerificationCount >= 0 and area.heldVerificationCount <= area.inFlightCount and area.pendingHostAcks >= 0)
+  [AX-EM-GEN]    ALWAYS area.authGen >= 1
+
+rules:
+  [EM_HACK_STALE]    WHILE not fanoutLive or not matches
+                     WHEN RecordHostGenerationAck
+                     SHALL succeed-empty
+                     post:
+                       area.genSyncPhase' = area.genSyncPhase
+                       area.fanoutHookActive' = area.fanoutHookActive
+                       area.pendingHostAcks' = area.pendingHostAcks
+
+  [EM_HACK_PARTIAL]  WHILE fanoutLive and matches and not lastHost
+                     WHEN RecordHostGenerationAck
+                     SHALL transition area.pendingHostAcks -> area.pendingHostAcks - 1
+                     post:
+                       area.pendingHostAcks' = area.pendingHostAcks - 1
+                       area.genSyncPhase' = "FanoutInProgress"
+                       area.fanoutHookActive' = true
+
+  [EM_HACK_COMPLETE] WHILE fanoutLive and matches and lastHost
+                     WHEN RecordHostGenerationAck
+                     SHALL transition area.genSyncPhase -> "Idle"
+                     post:
+                       area.pendingHostAcks' = 0
+                       area.genSyncPhase' = "Idle"
+                       area.fanoutHookActive' = false
+                       area.admissionMode' = "Open"

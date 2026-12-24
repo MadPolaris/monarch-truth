@@ -1,0 +1,32 @@
+# @req: REQ-6.2
+slice EquipmentHost.RequestPassivate
+
+where:
+  execIdle        = host.execState == "Idle"       as "executionState is Idle"
+  occAvailable    = host.occupancy == "Available"  as "occupancyPhase is Available"
+  readyToPassivate = not host.passivating          as "no passivation already in progress"
+
+axioms:
+  [AX-EH-PASS-1] ALWAYS (host.execState == "Idle" or host.occupancy == "Occupied")
+
+rules:
+  [PASS_NOT_IDLE]    IF not execIdle
+                     WHEN RequestPassivate
+                     THEN SHALL reject request with INVALID_STATE
+
+  [PASS_NOT_AVAIL]   IF execIdle and not occAvailable
+                     WHEN RequestPassivate
+                     THEN SHALL reject request with HOST_OCCUPANCY_NOT_AVAILABLE
+
+  [PASS_IN_PROGRESS] IF execIdle and occAvailable and not readyToPassivate
+                     WHEN RequestPassivate
+                     THEN SHALL reject request with HOST_PASSIVATION_IN_PROGRESS
+
+  [PASS_INITIATED]   WHILE execIdle and occAvailable and readyToPassivate
+                     WHEN RequestPassivate
+                     SHALL emit PassivationRecorded
+                     post:
+                       host.execState' = "Idle"
+                       host.occupancy' = "Available"
+                       host.passivating' = true
+                       host.passivateEpoch' = host.passivateEpoch + 1
