@@ -15,6 +15,7 @@ where:
 
 axioms:
   [AX-EH-VR-1] ALWAYS (host.execState == "Idle" or host.occupancy == "Occupied")
+  [AX-EH-VR-2] ALWAYS ((not host.inFlightHookActive) or host.execState == "Aborting")
 
 rules:
   [VR_NO_AUDIT]    IF not auditComplete
@@ -39,6 +40,7 @@ rules:
                    post:
                      host.execState' = "Idle"
                      host.occupancy' = "Available"
+                     host.inFlightHookActive' = false
                      host.keepAliveAlert' = false
                      host.verificationRequired' = false
 
@@ -48,6 +50,7 @@ rules:
                    post:
                      host.execState' = "Idle"
                      host.occupancy' = "StoppedAwaitingUnload"
+                     host.inFlightHookActive' = false
                      host.keepAliveAlert' = false
                      host.verificationRequired' = false
                      host.outboxEnqueued' = true

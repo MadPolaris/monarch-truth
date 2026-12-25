@@ -6,52 +6,59 @@
 slice ControlPlane.TrackBreakpointWait
 
 where:
-  validIds       = idsValid                         as "workOrderId, lotId, primaryHoldId, and targetNode are non-empty"
-  validTs        = parkedAtPositive                 as "parkedAtMillis is strictly positive"
-  levelNone      = cp.bpWaitLevel == "None"         as "no durable escalation recorded for this (lotId, holdId) yet"
-  levelRemind    = cp.bpWaitLevel == "Remind15m"    as "15m reminder already persisted durably for this (lotId, holdId)"
-  levelEscalated = cp.bpWaitLevel == "Escalated60m" as "60m ops escalation already persisted durably for this (lotId, holdId)"
+  validIds       = idsValid                                        as "workOrderId, lotId, primaryHoldId, and targetNode are non-empty"
+  validTs        = parkedAtPositive                                as "parkedAtMillis is strictly positive"
+  barrierStalled = cp.barrierActive and not cp.barrierDriverActive as "active rotation barrier awaiting post-crash OnRecoveryCompleted"
+  levelNone      = cp.bpWaitLevel == "None"                        as "no durable escalation recorded for this (lotId, holdId) yet"
+  levelRemind    = cp.bpWaitLevel == "Remind15m"                   as "15m reminder already persisted durably for this (lotId, holdId)"
+  levelEscalated = cp.bpWaitLevel == "Escalated60m"                as "60m ops escalation already persisted durably for this (lotId, holdId)"
 
 axioms:
-  [AX-CP-BP-TIMER] ALWAYS ((not cp.bpWaitTracked and not cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel != "Escalated60m" and cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel == "Escalated60m" and not cp.bpWaitTimerActive))
+  [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
+  [AX-CP-DRIVER]       ALWAYS ((cp.barrierActive or not cp.barrierDriverActive) and ((not cp.barrierActive or cp.barrierDriverActive) or (not cp.bpWaitTracked and not cp.bpWaitTimerActive)))
+  [AX-CP-BP-TIMER]     ALWAYS ((not cp.bpWaitTracked and not cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel != "Escalated60m" and cp.bpWaitTimerActive) or (cp.bpWaitTracked and cp.bpWaitLevel == "Escalated60m" and not cp.bpWaitTimerActive))
 
 rules:
-  [CP_BP_TRACK_BAD_IDS]       IF not validIds
-                              WHEN TrackBreakpointWait
-                              THEN SHALL reject request with INVALID_STATE
+  [CP_BP_TRACK_BAD_IDS]         IF not validIds
+                                WHEN TrackBreakpointWait
+                                THEN SHALL reject request with INVALID_STATE
 
-  [CP_BP_TRACK_BAD_TS]        IF validIds and not validTs
-                              WHEN TrackBreakpointWait
-                              THEN SHALL reject request with INVALID_STATE
+  [CP_BP_TRACK_BAD_TS]          IF validIds and not validTs
+                                WHEN TrackBreakpointWait
+                                THEN SHALL reject request with INVALID_STATE
 
-  [CP_BP_TRACK_IDEMPOTENT]    WHILE validIds and validTs and cp.bpWaitTracked
-                              WHEN TrackBreakpointWait
-                              SHALL succeed-empty
-                              post:
-                                cp.bpWaitTracked' = true
-                                cp.bpWaitTimerActive' = cp.bpWaitTimerActive
-                                cp.bpWaitLevel' = cp.bpWaitLevel
+  [CP_BP_TRACK_STALLED_BARRIER] IF validIds and validTs and barrierStalled
+                                WHEN TrackBreakpointWait
+                                THEN SHALL reject request with INVALID_STATE
 
-  [CP_BP_TRACK_ARMED_NONE]    WHILE validIds and validTs and not cp.bpWaitTracked and levelNone
-                              WHEN TrackBreakpointWait
-                              SHALL transition cp.bpWaitTimerActive -> true
-                              post:
-                                cp.bpWaitTracked' = true
-                                cp.bpWaitTimerActive' = true
-                                cp.bpWaitLevel' = cp.bpWaitLevel
+  [CP_BP_TRACK_IDEMPOTENT]      WHILE validIds and validTs and not barrierStalled and cp.bpWaitTracked
+                                WHEN TrackBreakpointWait
+                                SHALL succeed-empty
+                                post:
+                                  cp.bpWaitTracked' = true
+                                  cp.bpWaitTimerActive' = cp.bpWaitTimerActive
+                                  cp.bpWaitLevel' = cp.bpWaitLevel
 
-  [CP_BP_TRACK_REHYDRATE_15M] WHILE validIds and validTs and not cp.bpWaitTracked and levelRemind
-                              WHEN TrackBreakpointWait
-                              SHALL transition cp.bpWaitTimerActive -> true
-                              post:
-                                cp.bpWaitTracked' = true
-                                cp.bpWaitTimerActive' = true
-                                cp.bpWaitLevel' = cp.bpWaitLevel
+  [CP_BP_TRACK_ARMED_NONE]      WHILE validIds and validTs and not barrierStalled and not cp.bpWaitTracked and levelNone
+                                WHEN TrackBreakpointWait
+                                SHALL transition cp.bpWaitTimerActive -> true
+                                post:
+                                  cp.bpWaitTracked' = true
+                                  cp.bpWaitTimerActive' = true
+                                  cp.bpWaitLevel' = cp.bpWaitLevel
 
-  [CP_BP_TRACK_REHYDRATE_60M] WHILE validIds and validTs and not cp.bpWaitTracked and levelEscalated
-                              WHEN TrackBreakpointWait
-                              SHALL transition cp.bpWaitTracked -> true
-                              post:
-                                cp.bpWaitTracked' = true
-                                cp.bpWaitTimerActive' = false
-                                cp.bpWaitLevel' = cp.bpWaitLevel
+  [CP_BP_TRACK_REHYDRATE_15M]   WHILE validIds and validTs and not barrierStalled and not cp.bpWaitTracked and levelRemind
+                                WHEN TrackBreakpointWait
+                                SHALL transition cp.bpWaitTimerActive -> true
+                                post:
+                                  cp.bpWaitTracked' = true
+                                  cp.bpWaitTimerActive' = true
+                                  cp.bpWaitLevel' = cp.bpWaitLevel
+
+  [CP_BP_TRACK_REHYDRATE_60M]   WHILE validIds and validTs and not barrierStalled and not cp.bpWaitTracked and levelEscalated
+                                WHEN TrackBreakpointWait
+                                SHALL transition cp.bpWaitTracked -> true
+                                post:
+                                  cp.bpWaitTracked' = true
+                                  cp.bpWaitTimerActive' = false
+                                  cp.bpWaitLevel' = cp.bpWaitLevel

@@ -1,0 +1,565 @@
+{
+  "$comment": "Monarch 0.4.0 Statechart Truth Overlay (co-arising.statechart/v1). Pure additive overlay over monarch_types.json + *.ears; verified P0-P5 by truthsrc verify-statechart (Z3 QF_AUFLIA) without modifying any locked W2b2-00 spec file.",
+  "schemaVersion": "co-arising.statechart/v1",
+  "aggregates": {
+    "WorkOrder": {
+      "derivedFields": {},
+      "regions": [
+        {
+          "id": "Lifecycle",
+          "ownedFields": ["phase"],
+          "dependsOn": [],
+          "initial": "wo.phase == \"Uninitialized\"",
+          "goal": "wo.phase == \"Tombstoned\"",
+          "states": [
+            { "id": "Uninitialized", "where": "wo.phase == \"Uninitialized\"" },
+            { "id": "Active",        "where": "wo.phase == \"Active\"" },
+            { "id": "Held",          "where": "wo.phase == \"Held\"" },
+            { "id": "Terminal",      "where": "wo.phase == \"Terminal\"" },
+            { "id": "Tombstoned",    "where": "wo.phase == \"Tombstoned\"" }
+          ]
+        },
+        {
+          "id": "FeederBackpressure",
+          "ownedFields": ["feederBlockedBy"],
+          "dependsOn": ["Lifecycle"],
+          "activeWhen": "wo.phase == \"Active\" or wo.phase == \"Held\"",
+          "inactiveWhere": "wo.feederBlockedBy == \"None\"",
+          "initial": "wo.phase == \"Uninitialized\" and wo.feederBlockedBy == \"None\"",
+          "goal": "wo.feederBlockedBy == \"None\"",
+          "states": [
+            { "id": "None",          "where": "wo.feederBlockedBy == \"None\"" },
+            { "id": "Conwip",        "where": "wo.feederBlockedBy == \"Conwip\"" },
+            { "id": "FirstAreaFull", "where": "wo.feederBlockedBy == \"FirstAreaFull\"" },
+            { "id": "Starved",       "where": "wo.feederBlockedBy == \"Starved\"" }
+          ]
+        },
+        {
+          "id": "TombstoneTimer",
+          "ownedFields": ["tombstoneTimerActive"],
+          "dependsOn": ["Lifecycle"],
+          "activeWhen": "wo.phase == \"Terminal\"",
+          "inactiveWhere": "not wo.tombstoneTimerActive",
+          "initial": "wo.phase == \"Uninitialized\" and not wo.tombstoneTimerActive",
+          "goal": "not wo.tombstoneTimerActive",
+          "states": [
+            { "id": "Inactive", "where": "not wo.tombstoneTimerActive" },
+            { "id": "Armed",    "where": "wo.tombstoneTimerActive" }
+          ]
+        }
+      ],
+      "crossRegionConstraints": [],
+      "synchronizingEvents": ["TransitionPhase", "CompactTombstone", "TombstoneTimerTick", "OnRecoveryCompleted"],
+      "stickyFaults": [],
+      "commandAllowedStates": {
+        "ActivateWorkOrder": "wo.phase == \"Uninitialized\"",
+        "CompactTombstone": "wo.phase == \"Terminal\"",
+        "TombstoneTimerTick": "wo.phase == \"Terminal\""
+      }
+    },
+    "ControlPlane": {
+      "derivedFields": {
+        "barrierActive": "cp.barrierPhase != \"None\"",
+        "bpWaitTimerActive": "cp.bpWaitTracked and cp.bpWaitLevel != \"Escalated60m\""
+      },
+      "regions": [
+        {
+          "id": "RotationBarrier",
+          "ownedFields": ["barrierPhase", "barrierDriverActive"],
+          "dependsOn": [],
+          "initial": "cp.barrierPhase == \"None\" and not cp.barrierDriverActive",
+          "goal": "cp.barrierPhase == \"None\" and not cp.barrierDriverActive",
+          "states": [
+            { "id": "Idle",                "where": "cp.barrierPhase == \"None\" and not cp.barrierDriverActive" },
+            { "id": "Initiated.Live",      "where": "cp.barrierPhase == \"Initiated\" and cp.barrierDriverActive" },
+            { "id": "Initiated.PostCrash", "where": "cp.barrierPhase == \"Initiated\" and not cp.barrierDriverActive" },
+            { "id": "Stuck.Live",          "where": "cp.barrierPhase == \"Stuck\" and cp.barrierDriverActive" },
+            { "id": "Stuck.PostCrash",     "where": "cp.barrierPhase == \"Stuck\" and not cp.barrierDriverActive" },
+            { "id": "Escalated.Live",      "where": "cp.barrierPhase == \"Escalated\" and cp.barrierDriverActive" },
+            { "id": "Escalated.PostCrash", "where": "cp.barrierPhase == \"Escalated\" and not cp.barrierDriverActive" }
+          ]
+        },
+        {
+          "id": "Exclusion",
+          "ownedFields": ["exclusionState"],
+          "dependsOn": [],
+          "initial": "cp.exclusionState == \"Healthy\"",
+          "goal": "cp.exclusionState == \"Healthy\"",
+          "states": [
+            { "id": "Healthy",     "where": "cp.exclusionState == \"Healthy\"" },
+            { "id": "HasExcluded", "where": "cp.exclusionState == \"HasExcluded\"" }
+          ]
+        },
+        {
+          "id": "BreakpointWait",
+          "ownedFields": ["bpWaitTracked", "bpWaitLevel"],
+          "dependsOn": [],
+          "initial": "not cp.bpWaitTracked and cp.bpWaitLevel == \"None\"",
+          "goal": "not cp.bpWaitTracked",
+          "states": [
+            { "id": "Untracked.None",         "where": "not cp.bpWaitTracked and cp.bpWaitLevel == \"None\"" },
+            { "id": "Untracked.Remind15m",    "where": "not cp.bpWaitTracked and cp.bpWaitLevel == \"Remind15m\"" },
+            { "id": "Untracked.Escalated60m", "where": "not cp.bpWaitTracked and cp.bpWaitLevel == \"Escalated60m\"" },
+            { "id": "Tracked.None",           "where": "cp.bpWaitTracked and cp.bpWaitLevel == \"None\"" },
+            { "id": "Tracked.Remind15m",      "where": "cp.bpWaitTracked and cp.bpWaitLevel == \"Remind15m\"" },
+            { "id": "Tracked.Escalated60m",   "where": "cp.bpWaitTracked and cp.bpWaitLevel == \"Escalated60m\"" }
+          ]
+        }
+      ],
+      "crossRegionConstraints": [
+        {
+          "id": "SYNC_CRASH_BARRIER_BP",
+          "kind": "synchronized-crash",
+          "where": "not (cp.barrierPhase != \"None\" and not cp.barrierDriverActive and cp.bpWaitTracked)",
+          "rationale": "JVM crash resets barrierDriverActive and bpWaitTracked atomically (AX-CP-DRIVER)"
+        }
+      ],
+      "synchronizingEvents": ["UnlockBarrierWithExclusions", "OnRecoveryCompleted"],
+      "stickyFaults": [],
+      "commandAllowedStates": {
+        "InitiateRotation": "cp.barrierPhase == \"None\"",
+        "RecordExcludedAreaRejoined": "cp.exclusionState == \"HasExcluded\""
+      }
+    },
+    "EquipmentHost": {
+      "derivedFields": {},
+      "regions": [
+        {
+          "id": "Occupancy",
+          "ownedFields": ["occupancy"],
+          "dependsOn": [],
+          "initial": "host.occupancy == \"Available\"",
+          "goal": "host.occupancy == \"Available\"",
+          "states": [
+            { "id": "Available",             "where": "host.occupancy == \"Available\"" },
+            { "id": "Occupied",              "where": "host.occupancy == \"Occupied\"" },
+            { "id": "StoppedAwaitingUnload", "where": "host.occupancy == \"StoppedAwaitingUnload\"" },
+            { "id": "PostConditioning",      "where": "host.occupancy == \"PostConditioning\"" }
+          ]
+        },
+        {
+          "id": "Execution",
+          "ownedFields": ["execState"],
+          "dependsOn": ["Occupancy"],
+          "activeWhen": "host.occupancy == \"Occupied\"",
+          "inactiveWhere": "host.execState == \"Idle\"",
+          "goal": "host.execState == \"Idle\"",
+          "states": [
+            { "id": "Idle",      "where": "host.execState == \"Idle\"" },
+            { "id": "Preparing", "where": "host.execState == \"Preparing\"" },
+            { "id": "Ready",     "where": "host.execState == \"Ready\"" },
+            { "id": "Starting",  "where": "host.execState == \"Starting\"" },
+            { "id": "Running",   "where": "host.execState == \"Running\"" },
+            { "id": "Pausing",   "where": "host.execState == \"Pausing\"" },
+            { "id": "Paused",    "where": "host.execState == \"Paused\"" },
+            { "id": "Resuming",  "where": "host.execState == \"Resuming\"" },
+            { "id": "Stopping",  "where": "host.execState == \"Stopping\"" },
+            { "id": "Aborting",  "where": "host.execState == \"Aborting\"" }
+          ]
+        },
+        {
+          "id": "AbortHook",
+          "ownedFields": ["inFlightHookActive"],
+          "dependsOn": ["Execution"],
+          "activeWhen": "host.execState == \"Aborting\"",
+          "inactiveWhere": "not host.inFlightHookActive",
+          "initial": "host.occupancy == \"Available\" and not host.inFlightHookActive",
+          "goal": "not host.inFlightHookActive",
+          "states": [
+            { "id": "Inactive", "where": "not host.inFlightHookActive" },
+            { "id": "InFlight", "where": "host.inFlightHookActive" }
+          ]
+        }
+      ],
+      "crossRegionConstraints": [],
+      "synchronizingEvents": ["Prepare", "Abort", "CompleteAbort", "ReportMaterialDeparted", "ReportPostConditioningCompleted", "ResolveVerification"],
+      "stickyFaults": [],
+      "commandAllowedStates": {
+        "Prepare": "host.execState == \"Idle\" and host.occupancy == \"Available\""
+      }
+    },
+    "EquipmentManager": {
+      "derivedFields": {},
+      "regions": [
+        {
+          "id": "Admission",
+          "ownedFields": ["admissionMode"],
+          "dependsOn": [],
+          "initial": "area.admissionMode == \"ExcludedAwaitingSync\"",
+          "goal": "area.admissionMode == \"Open\"",
+          "states": [
+            { "id": "Open",                 "where": "area.admissionMode == \"Open\"" },
+            { "id": "ExcludedAwaitingSync", "where": "area.admissionMode == \"ExcludedAwaitingSync\"" }
+          ]
+        },
+        {
+          "id": "Occupancy",
+          "ownedFields": ["occupancyMode"],
+          "dependsOn": [],
+          "initial": "area.occupancyMode == \"Empty\"",
+          "goal": "area.occupancyMode == \"Empty\"",
+          "states": [
+            { "id": "Empty",               "where": "area.occupancyMode == \"Empty\"" },
+            { "id": "QueuedOnly",          "where": "area.occupancyMode == \"QueuedOnly\"" },
+            { "id": "InFlightActive",      "where": "area.occupancyMode == \"InFlightActive\"" },
+            { "id": "HeldForVerification", "where": "area.occupancyMode == \"HeldForVerification\"" }
+          ]
+        },
+        {
+          "id": "GenSync",
+          "ownedFields": ["genSyncPhase", "fanoutHookActive"],
+          "dependsOn": [],
+          "initial": "area.genSyncPhase == \"Idle\" and not area.fanoutHookActive",
+          "goal": "area.genSyncPhase == \"Idle\" and not area.fanoutHookActive",
+          "states": [
+            { "id": "Idle",             "where": "area.genSyncPhase == \"Idle\" and not area.fanoutHookActive" },
+            { "id": "Fanout.Live",      "where": "area.genSyncPhase == \"FanoutInProgress\" and area.fanoutHookActive" },
+            { "id": "Fanout.PostCrash", "where": "area.genSyncPhase == \"FanoutInProgress\" and not area.fanoutHookActive" }
+          ]
+        }
+      ],
+      "crossRegionConstraints": [],
+      "synchronizingEvents": ["SyncAreaGeneration", "RecordHostGenerationAck", "OnRecoveryCompleted"],
+      "stickyFaults": [],
+      "commandAllowedStates": {
+        "RegisterBatch": "area.admissionMode == \"Open\"",
+        "PullBatch": "area.admissionMode == \"Open\""
+      }
+    },
+    "Lot": {
+      "derivedFields": {
+        "decisionTimerActive": "lot.decisionPending"
+      },
+      "regions": [
+        {
+          "id": "Lifecycle",
+          "ownedFields": ["lotPhase"],
+          "dependsOn": [],
+          "initial": "lot.lotPhase == \"Uninitialized\"",
+          "goal": "lot.lotPhase == \"Terminal\"",
+          "states": [
+            { "id": "Uninitialized", "where": "lot.lotPhase == \"Uninitialized\"" },
+            { "id": "Active",        "where": "lot.lotPhase == \"Active\"" },
+            { "id": "Terminal",      "where": "lot.lotPhase == \"Terminal\"" }
+          ]
+        },
+        {
+          "id": "TokenGate",
+          "ownedFields": ["awaitingToken", "tokenFresh"],
+          "dependsOn": ["Lifecycle"],
+          "activeWhen": "lot.lotPhase == \"Active\"",
+          "inactiveWhere": "not lot.awaitingToken and not lot.tokenFresh",
+          "initial": "lot.lotPhase == \"Uninitialized\" and not lot.awaitingToken and not lot.tokenFresh",
+          "goal": "not lot.awaitingToken and not lot.tokenFresh",
+          "states": [
+            { "id": "ReadyFresh",    "where": "not lot.awaitingToken and lot.tokenFresh" },
+            { "id": "ReadyStale",    "where": "not lot.awaitingToken and not lot.tokenFresh" },
+            { "id": "AwaitingFresh", "where": "lot.awaitingToken and lot.tokenFresh" },
+            { "id": "AwaitingStale", "where": "lot.awaitingToken and not lot.tokenFresh" }
+          ]
+        },
+        {
+          "id": "Hold",
+          "ownedFields": ["holdKind"],
+          "dependsOn": ["Lifecycle"],
+          "activeWhen": "lot.lotPhase == \"Active\"",
+          "inactiveWhere": "lot.holdKind == \"None\"",
+          "initial": "lot.lotPhase == \"Uninitialized\" and lot.holdKind == \"None\"",
+          "goal": "lot.holdKind == \"None\"",
+          "states": [
+            { "id": "None",       "where": "lot.holdKind == \"None\"" },
+            { "id": "Business",   "where": "lot.holdKind == \"Business\"" },
+            { "id": "Breakpoint", "where": "lot.holdKind == \"Breakpoint\"" },
+            { "id": "Both",       "where": "lot.holdKind == \"Both\"" }
+          ]
+        },
+        {
+          "id": "StepControl",
+          "ownedFields": ["stepToNextOutcomeArmed"],
+          "dependsOn": ["Lifecycle"],
+          "activeWhen": "lot.lotPhase == \"Active\"",
+          "inactiveWhere": "not lot.stepToNextOutcomeArmed",
+          "initial": "lot.lotPhase == \"Uninitialized\" and not lot.stepToNextOutcomeArmed",
+          "goal": "not lot.stepToNextOutcomeArmed",
+          "states": [
+            { "id": "Disarmed", "where": "not lot.stepToNextOutcomeArmed" },
+            { "id": "Armed",    "where": "lot.stepToNextOutcomeArmed" }
+          ]
+        },
+        {
+          "id": "Settlement",
+          "ownedFields": ["allItemsSettled", "hasUncertainItems"],
+          "dependsOn": ["Lifecycle"],
+          "activeWhen": "lot.lotPhase == \"Active\"",
+          "inactiveWhere": "(lot.lotPhase == \"Uninitialized\" and not lot.allItemsSettled and not lot.hasUncertainItems) or (lot.lotPhase == \"Terminal\" and lot.allItemsSettled and not lot.hasUncertainItems)",
+          "initial": "lot.lotPhase == \"Uninitialized\" and not lot.allItemsSettled and not lot.hasUncertainItems",
+          "goal": "lot.allItemsSettled and not lot.hasUncertainItems",
+          "states": [
+            { "id": "InProgress",   "where": "not lot.allItemsSettled and not lot.hasUncertainItems" },
+            { "id": "HasUncertain", "where": "not lot.allItemsSettled and lot.hasUncertainItems" },
+            { "id": "Settled",      "where": "lot.allItemsSettled and not lot.hasUncertainItems" }
+          ]
+        },
+        {
+          "id": "Decision",
+          "ownedFields": ["decisionPending", "decisionTimedOut"],
+          "dependsOn": ["Lifecycle", "Hold", "Settlement"],
+          "activeWhen": "lot.lotPhase == \"Active\"",
+          "inactiveWhere": "not lot.decisionPending and not lot.decisionTimedOut",
+          "initial": "lot.lotPhase == \"Uninitialized\" and not lot.decisionPending and not lot.decisionTimedOut",
+          "goal": "not lot.decisionPending and not lot.decisionTimedOut",
+          "states": [
+            { "id": "Idle",     "where": "not lot.decisionPending and not lot.decisionTimedOut" },
+            { "id": "Pending",  "where": "lot.decisionPending and not lot.decisionTimedOut" },
+            { "id": "TimedOut", "where": "not lot.decisionPending and lot.decisionTimedOut" }
+          ]
+        },
+        {
+          "id": "Topology",
+          "ownedFields": ["activeBranchLe1", "waitingJoinZero"],
+          "dependsOn": ["Lifecycle"],
+          "activeWhen": "lot.lotPhase == \"Active\"",
+          "inactiveWhere": "lot.activeBranchLe1 and lot.waitingJoinZero",
+          "initial": "lot.lotPhase == \"Uninitialized\" and lot.activeBranchLe1 and lot.waitingJoinZero",
+          "goal": "lot.activeBranchLe1 and lot.waitingJoinZero",
+          "states": [
+            { "id": "SingleBranch",      "where": "lot.activeBranchLe1 and lot.waitingJoinZero" },
+            { "id": "ForkedNoWait",      "where": "not lot.activeBranchLe1 and lot.waitingJoinZero" },
+            { "id": "ForkedJoinWaiting", "where": "not lot.activeBranchLe1 and not lot.waitingJoinZero" }
+          ]
+        }
+      ],
+      "crossRegionConstraints": [
+        {
+          "id": "SETTLED_FORBIDS_DECISION",
+          "kind": "invariant",
+          "where": "not (lot.allItemsSettled and (lot.decisionPending or lot.decisionTimedOut))",
+          "rationale": "Settled lot has zero inFlightItems, so decision timer/timeout cannot be active"
+        },
+        {
+          "id": "DECISION_TIMEOUT_REQUIRES_BUSINESS_HOLD",
+          "kind": "invariant",
+          "where": "not (lot.decisionTimedOut and (lot.holdKind == \"None\" or lot.holdKind == \"Breakpoint\"))",
+          "rationale": "DecisionTimeoutTick pairs decisionTimedOut=true with a durable Business hold"
+        }
+      ],
+      "synchronizingEvents": [
+        "InitializeLot",
+        "DispatchProcessBatch",
+        "SettleFeedback",
+        "ApplyDisposition",
+        "ApplyBreakpointDisposition",
+        "ReleaseHold",
+        "ReleaseBreakpointHold",
+        "DecisionTimeoutTick",
+        "UpdateToken",
+        "RecordTopologyEdge",
+        "OnRecoveryCompleted"
+      ],
+      "stickyFaults": [],
+      "commandAllowedStates": {
+        "InitializeLot": "lot.lotPhase == \"Uninitialized\"",
+        "DispatchProcessBatch": "lot.lotPhase == \"Active\" and lot.holdKind == \"None\" and not lot.awaitingToken and lot.tokenFresh"
+      }
+    },
+    "MonitorUi": {
+      "derivedFields": {
+        "liveBadgeVisible": "ui.dataSourceMode == \"Live\"",
+        "replayBadgeVisible": "ui.dataSourceMode == \"Replay\"",
+        "controlChannelEnabled": "ui.dataSourceMode == \"Live\" and ui.authzMode == \"Control\" and ui.connectionState != \"ProjectionHalted\""
+      },
+      "regions": [
+        {
+          "id": "DataSource",
+          "ownedFields": ["dataSourceMode"],
+          "dependsOn": [],
+          "initial": "ui.dataSourceMode == \"Live\"",
+          "goal": "ui.dataSourceMode == \"Live\"",
+          "states": [
+            { "id": "Live",   "where": "ui.dataSourceMode == \"Live\"" },
+            { "id": "Replay", "where": "ui.dataSourceMode == \"Replay\"" }
+          ]
+        },
+        {
+          "id": "Authz",
+          "ownedFields": ["authzMode"],
+          "dependsOn": [],
+          "initial": "ui.authzMode == \"ReadOnly\"",
+          "goal": "ui.authzMode == \"ReadOnly\"",
+          "states": [
+            { "id": "ReadOnly", "where": "ui.authzMode == \"ReadOnly\"" },
+            { "id": "Control",  "where": "ui.authzMode == \"Control\"" }
+          ]
+        },
+        {
+          "id": "Connection",
+          "ownedFields": ["connectionState"],
+          "dependsOn": [],
+          "initial": "ui.connectionState == \"Connected\"",
+          "goal": "ui.connectionState == \"Connected\"",
+          "states": [
+            { "id": "Connected",        "where": "ui.connectionState == \"Connected\"" },
+            { "id": "DegradedLag",      "where": "ui.connectionState == \"DegradedLag\"" },
+            { "id": "Disconnected",     "where": "ui.connectionState == \"Disconnected\"" },
+            { "id": "SnapshotRequired", "where": "ui.connectionState == \"SnapshotRequired\"" },
+            { "id": "ProjectionHalted", "where": "ui.connectionState == \"ProjectionHalted\"" }
+          ]
+        },
+        {
+          "id": "EscalationAlert",
+          "ownedFields": ["escalationAlertLevel"],
+          "dependsOn": [],
+          "initial": "ui.escalationAlertLevel == \"None\"",
+          "goal": "ui.escalationAlertLevel == \"None\"",
+          "states": [
+            { "id": "None",         "where": "ui.escalationAlertLevel == \"None\"" },
+            { "id": "Remind15m",    "where": "ui.escalationAlertLevel == \"Remind15m\"" },
+            { "id": "Escalated60m", "where": "ui.escalationAlertLevel == \"Escalated60m\"" }
+          ]
+        }
+      ],
+      "crossRegionConstraints": [],
+      "synchronizingEvents": ["ApplyProjectionPatch", "SwitchMode"],
+      "stickyFaults": [],
+      "commandAllowedStates": {
+        "SubmitControlAction": "ui.dataSourceMode == \"Live\" and ui.authzMode == \"Control\" and ui.connectionState != \"ProjectionHalted\""
+      }
+    },
+    "ReadSideApi": {
+      "derivedFields": {},
+      "regions": [
+        {
+          "id": "Server",
+          "ownedFields": ["serverState"],
+          "dependsOn": [],
+          "initial": "api.serverState == \"Stopped\"",
+          "goal": "api.serverState == \"Running\"",
+          "states": [
+            { "id": "Stopped", "where": "api.serverState == \"Stopped\"" },
+            { "id": "Running", "where": "api.serverState == \"Running\"" }
+          ]
+        },
+        {
+          "id": "ProjectionHealth",
+          "ownedFields": ["projectionState"],
+          "dependsOn": [],
+          "initial": "api.projectionState == \"Healthy\"",
+          "goal": "api.projectionState == \"Healthy\"",
+          "states": [
+            { "id": "Healthy", "where": "api.projectionState == \"Healthy\"" },
+            { "id": "Lagging", "where": "api.projectionState == \"Lagging\"" },
+            { "id": "Halted",  "where": "api.projectionState == \"Halted\"" }
+          ]
+        },
+        {
+          "id": "SseClient",
+          "ownedFields": ["sseClientState"],
+          "dependsOn": ["Server"],
+          "activeWhen": "api.serverState == \"Running\"",
+          "inactiveWhere": "api.sseClientState == \"Disconnected\"",
+          "initial": "api.serverState == \"Stopped\" and api.sseClientState == \"Disconnected\"",
+          "goal": "api.sseClientState == \"Disconnected\"",
+          "states": [
+            { "id": "Disconnected",     "where": "api.sseClientState == \"Disconnected\"" },
+            { "id": "Streaming",        "where": "api.sseClientState == \"Streaming\"" },
+            { "id": "SnapshotRequired", "where": "api.sseClientState == \"SnapshotRequired\"" },
+            { "id": "SlowFallback",     "where": "api.sseClientState == \"SlowFallback\"" }
+          ]
+        }
+      ],
+      "crossRegionConstraints": [],
+      "synchronizingEvents": ["ManageLifecycle", "HandleReadQuery", "HandleSseStream", "QueryEquipmentProgress"],
+      "stickyFaults": [],
+      "commandAllowedStates": {
+        "HandleReadQuery": "api.serverState == \"Running\"",
+        "HandleSseStream": "api.serverState == \"Running\"",
+        "QueryEquipmentProgress": "api.serverState == \"Running\""
+      }
+    },
+    "ReadSideProjection": {
+      "derivedFields": {},
+      "regions": [
+        {
+          "id": "Phase",
+          "ownedFields": ["projectionPhase"],
+          "dependsOn": [],
+          "initial": "proj.projectionPhase == \"Running\"",
+          "goal": "proj.projectionPhase == \"Running\"",
+          "states": [
+            { "id": "Running",    "where": "proj.projectionPhase == \"Running\"" },
+            { "id": "Halted",     "where": "proj.projectionPhase == \"Halted\"" },
+            { "id": "Rebuilding", "where": "proj.projectionPhase == \"Rebuilding\"" }
+          ]
+        },
+        {
+          "id": "FaultReason",
+          "ownedFields": ["haltReason"],
+          "dependsOn": ["Phase"],
+          "activeWhen": "proj.projectionPhase != \"Running\"",
+          "inactiveWhere": "proj.haltReason == \"None\"",
+          "initial": "proj.projectionPhase == \"Running\" and proj.haltReason == \"None\"",
+          "goal": "proj.haltReason == \"None\"",
+          "states": [
+            { "id": "None",               "where": "proj.haltReason == \"None\"" },
+            { "id": "UnknownEventType",   "where": "proj.haltReason == \"UnknownEventType\"" },
+            { "id": "SequenceGap",        "where": "proj.haltReason == \"SequenceGap\"" },
+            { "id": "InvariantViolation", "where": "proj.haltReason == \"InvariantViolation\"" }
+          ]
+        },
+        {
+          "id": "RebuildShadow",
+          "ownedFields": ["rebuildShadowReady"],
+          "dependsOn": ["Phase"],
+          "activeWhen": "proj.projectionPhase == \"Rebuilding\"",
+          "inactiveWhere": "not proj.rebuildShadowReady",
+          "initial": "proj.projectionPhase == \"Running\" and not proj.rebuildShadowReady",
+          "goal": "not proj.rebuildShadowReady",
+          "states": [
+            { "id": "Building", "where": "not proj.rebuildShadowReady" },
+            { "id": "Ready",    "where": "proj.rebuildShadowReady" }
+          ]
+        },
+        {
+          "id": "BlueGreenSlot",
+          "ownedFields": ["activeBlueGreenSlot"],
+          "dependsOn": [],
+          "initial": "proj.activeBlueGreenSlot == \"Blue\"",
+          "goal": "proj.activeBlueGreenSlot == \"Blue\" or proj.activeBlueGreenSlot == \"Green\"",
+          "states": [
+            { "id": "Blue",  "where": "proj.activeBlueGreenSlot == \"Blue\"" },
+            { "id": "Green", "where": "proj.activeBlueGreenSlot == \"Green\"" }
+          ]
+        },
+        {
+          "id": "JournalCursor",
+          "ownedFields": ["journalCursorCaughtUp"],
+          "dependsOn": [],
+          "initial": "proj.journalCursorCaughtUp",
+          "goal": "proj.journalCursorCaughtUp",
+          "states": [
+            { "id": "Lagging",  "where": "not proj.journalCursorCaughtUp" },
+            { "id": "CaughtUp", "where": "proj.journalCursorCaughtUp" }
+          ]
+        }
+      ],
+      "crossRegionConstraints": [
+        {
+          "id": "HALTED_REQUIRES_FAULT_REASON",
+          "kind": "invariant",
+          "where": "not (proj.projectionPhase == \"Halted\" and proj.haltReason == \"None\")",
+          "rationale": "Halted projection must carry a concrete haltReason (AX-PROJ-PHASE)"
+        }
+      ],
+      "synchronizingEvents": ["IngestEnvelope", "RebuildBlueGreen", "ValidateInvariants", "OnRecoveryCompleted"],
+      "stickyFaults": [
+        {
+          "id": "HALT_REASON_STICKY_ACROSS_REBUILD",
+          "faultActive": "proj.haltReason != \"None\"",
+          "intermediateState": "proj.projectionPhase == \"Rebuilding\"",
+          "rationale": "R-12: Starting or preparing a blue-green rebuild from Halted MUST preserve haltReason until atomic swap completion"
+        }
+      ],
+      "commandAllowedStates": {}
+    }
+  }
+}

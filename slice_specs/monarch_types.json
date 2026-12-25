@@ -1139,7 +1139,7 @@
             "FanoutInProgress"
           ],
           "persistence": "transient",
-          "resetValue": "Idle"
+          "rehydratedOnCrashFrom": "AreaGenerationSynced.pendingFanoutHosts"
         },
         "fanoutHookActive": {
           "kind": "bool",

@@ -12,7 +12,7 @@ axioms:
   [AX-CP-1]            ALWAYS cp.currentGen >= 1
   [AX-CP-BARRIER-SYNC] ALWAYS ((cp.barrierActive and cp.barrierPhase != "None") or (not cp.barrierActive and cp.barrierPhase == "None"))
   [AX-CP-DRIVER]       ALWAYS (cp.barrierActive or not cp.barrierDriverActive)
-  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive) or (cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
+  [AX-CP-TARGET]       ALWAYS ((not cp.barrierActive and cp.targetGen == 0 and cp.pendingAreasCount == 0) or (cp.barrierActive and cp.targetGen > cp.currentGen and cp.pendingAreasCount >= 1))
   [AX-CP-EXCL]         ALWAYS (cp.excludedAreasCount >= 0 and cp.maxExcludedAreas >= 1 and cp.excludedAreasCount <= cp.maxExcludedAreas and ((cp.exclusionState == "HasExcluded" and cp.excludedAreasCount > 0) or (cp.exclusionState == "Healthy" and cp.excludedAreasCount == 0)))
 
 rules:
@@ -49,6 +49,7 @@ rules:
                       SHALL emit RotationCommitted
                       post:
                         cp.currentGen' = cp.targetGen
+                        cp.targetGen' = 0
                         cp.barrierActive' = false
                         cp.barrierPhase' = "None"
                         cp.barrierDriverActive' = false
