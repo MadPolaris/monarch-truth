@@ -8,7 +8,7 @@ where:
   isRebuilding   = proj.projectionPhase == "Rebuilding"    as "recovered mid-rebuild (discard incomplete shadow DB)"
 
 axioms:
-  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
+  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or proj.projectionPhase == "Rebuilding")
   [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.conwipMaxInFlightBytes >= 1 and proj.areaMaxItems >= 1 and proj.areaMaxBytes >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
 
 rules:
@@ -39,11 +39,20 @@ rules:
                                    proj.rebuildShadowReady' = false
                                    proj.journalCursorCaughtUp' = false
 
-  [PROJ_REC_DISCARD_SHADOW]      WHILE isRebuilding
+  [PROJ_REC_DISCARD_SHADOW_RUNNING] WHILE isRebuilding and proj.haltReason == "None"
                                  WHEN OnRecoveryCompleted
                                  SHALL transition projectionPhase -> Running
                                  post:
                                    proj.projectionPhase' = "Running"
                                    proj.haltReason' = "None"
+                                   proj.rebuildShadowReady' = false
+                                   proj.journalCursorCaughtUp' = false
+
+  [PROJ_REC_DISCARD_SHADOW_HALTED]  WHILE isRebuilding and proj.haltReason != "None"
+                                 WHEN OnRecoveryCompleted
+                                 SHALL transition projectionPhase -> Halted
+                                 post:
+                                   proj.projectionPhase' = "Halted"
+                                   proj.haltReason' = proj.haltReason
                                    proj.rebuildShadowReady' = false
                                    proj.journalCursorCaughtUp' = false

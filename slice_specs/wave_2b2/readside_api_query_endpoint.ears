@@ -12,9 +12,9 @@ where:
   isReadToken         = tokenRole == "MonitorReadOnly"                                                                                  as "read-only monitor token"
   isUnknownRoute      = routeKind == "Unknown"                                                                                          as "unregistered HTTP route"
   isTimeline          = routeKind == "Timeline"                                                                                         as "GET /monitor/timeline"
-  isLotBranches       = routeKind == "LotBranches"                                                                                      as "GET /monitor/lots/{id}/branches (paginated entity list)"
-  isSingleEntityRoute = routeKind == "WorkOrderById" or routeKind == "LotById" or routeKind == "AreaById"                               as "single-entity lookup route"
-  isEntityRoute       = isSingleEntityRoute or isLotBranches                                                                            as "parameterized entity lookup route"
+  isLotById           = routeKind == "LotById"                                                                                          as "GET /monitor/lots/{id} (unpaginated single-entity route)"
+  isPaginatedEntity   = routeKind == "WorkOrderById" or routeKind == "AreaById" or routeKind == "LotBranches"                           as "parameterized paginated entity route (WorkOrderById/AreaById/LotBranches)"
+  isEntityRoute       = isLotById or isPaginatedEntity                                                                                  as "parameterized entity lookup route"
   isGlobalRoute       = routeKind == "Health" or routeKind == "Snapshot" or routeKind == "ControlPlane" or routeKind == "Violations"    as "collection/health read route"
   pageValid           = pageLimit > 0                                                                                                   as "positive pagination limit"
 
@@ -63,7 +63,7 @@ rules:
                                  WHEN HandleReadQuery
                                  THEN SHALL reject request with HTTP_ENTITY_NOT_FOUND_404
 
-  [API_QRY_BRANCHES_BAD_PAGE]    IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isLotBranches and identityMatches and targetEntryExists and not pageValid
+  [API_QRY_PAGED_ENTITY_BAD_PAGE] IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedEntity and identityMatches and targetEntryExists and not pageValid
                                  WHEN HandleReadQuery
                                  THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
 
@@ -89,14 +89,14 @@ rules:
                                    api.serverState' = "Running"
                                    api.projectionState' = api.projectionState
 
-  [API_QRY_ENTITY_OK]            WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isSingleEntityRoute and identityMatches and targetEntryExists
+  [API_QRY_LOT_OK]               WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isLotById and identityMatches and targetEntryExists
                                  WHEN HandleReadQuery
                                  SHALL succeed-empty
                                  post:
                                    api.serverState' = "Running"
                                    api.projectionState' = api.projectionState
 
-  [API_QRY_BRANCHES_OK]          WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isLotBranches and identityMatches and targetEntryExists and pageValid
+  [API_QRY_PAGED_ENTITY_OK]      WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedEntity and identityMatches and targetEntryExists and pageValid
                                  WHEN HandleReadQuery
                                  SHALL succeed-empty
                                  post:

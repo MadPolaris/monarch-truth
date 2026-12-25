@@ -28,7 +28,7 @@ where:
   i10AmountOk     = proj.lotLiveBranchAmountMinor + proj.lotTerminalBranchAmountMinor == proj.lotTotalAmountMinor                                                     as "I-10 split-merge amountMinor conservation holds"
 
 axioms:
-  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Rebuilding" and proj.haltReason == "None"))
+  [AX-PROJ-PHASE]  ALWAYS ((proj.projectionPhase == "Running" and proj.haltReason == "None" and not proj.rebuildShadowReady) or (proj.projectionPhase == "Halted" and proj.haltReason != "None" and not proj.rebuildShadowReady) or proj.projectionPhase == "Rebuilding")
   [AX-PROJ-BOUNDS] ALWAYS (proj.lastGlobalSeq >= 0 and proj.lastAggregateSeq >= 0 and proj.violationCount >= 0 and proj.conwipMaxInFlightItems >= 1 and proj.conwipMaxInFlightBytes >= 1 and proj.areaMaxItems >= 1 and proj.areaMaxBytes >= 1 and proj.timelineEntryCount >= 0 and proj.sideBranchCount >= 0 and proj.groupingLoadCount >= 0)
 
 rules:

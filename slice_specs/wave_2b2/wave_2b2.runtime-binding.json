@@ -1,0 +1,745 @@
+{
+  "$comment": "Monarch 0.4.0 Wave 2b2 Single-Source Technical Binding (Infrastructure & Assembly Layer). Reuses metarch-truthsrc binding schemas (co-arising.readside-binding/v2, truthsrc.persistence-readside-binding/v1, co-arising.runtime-binding/v2, truthsrc.application-composition-binding/v1, truthsrc.module-seams-composition-binding/v1) with explicit Monarch-specific adaptations recorded in schemaAdaptations. Domain behavior stays strictly in wave_2b2/*.ears and is only referenced, never duplicated.",
+  "schemaVersion": "monarch.wave2b2-technical-binding/v1",
+  "id": "monarch-wave-2b2-readside-and-monitor",
+  "version": "1",
+  "context": "monarch.readside",
+  "reusedSchemas": [
+    "co-arising.readside-binding/v2",
+    "truthsrc.persistence-readside-binding/v1",
+    "co-arising.runtime-binding/v2",
+    "truthsrc.application-composition-binding/v1",
+    "truthsrc.module-seams-composition-binding/v1"
+  ],
+  "schemaAdaptations": [
+    {
+      "baseSchema": "truthsrc.persistence-readside-binding/v1",
+      "field": "readside.store.dialect",
+      "original": "const: 'h2-2'",
+      "adapted": "'sqlite-wal' (default) | 'postgresql' (SPI target)",
+      "reason": "Monarch Wave 2b2 finalized embedded SQLite WAL as default read-table store with SPI swap to PostgreSQL (Plan §4.4)."
+    },
+    {
+      "baseSchema": "truthsrc.persistence-readside-binding/v1",
+      "field": "readside.store.indexes / materializedViews",
+      "original": "indexes maxItems: 1 per single aggregate",
+      "adapted": "7 cross-aggregate views (4 core + 2 cross-cutting + split-merge edges) reusing co-arising.readside-binding/v2 materializedViews[]",
+      "reason": "Monarch readside folds 5 aggregates (63 P0 events) into 7 correlated read tables in one projection process."
+    },
+    {
+      "baseSchema": "truthsrc.application-composition-binding/v1",
+      "field": "runtimeStack",
+      "original": "Play 2.8.18 + H2 + sbt 1.4.9 + sbt-protoc 1.0.6",
+      "adapted": "JDK 11 + Scala 2.13.14 + Akka 2.6.20 + ScalaPB 0.11.14 + sbt 1.9.9 + sbt-protoc 1.0.7 + com.sun.net.httpserver.HttpServer + sqlite-jdbc + Vite/React/TS static UI",
+      "reason": "Monarch persistence uses lightweight JDK HttpServer (consistent with ControlPlaneHttpRoutes, R-19 bounded executor) instead of Play, and upgraded sbt-protoc 1.0.7."
+    },
+    {
+      "baseSchema": "co-arising.runtime-binding/v2",
+      "field": "runtime.sqlDialect",
+      "original": "'postgresql' | 'mysql'",
+      "adapted": "'sqlite-wal' | 'postgresql'",
+      "reason": "SQLite WAL is the Wave 2b2 default; PostgreSQL is the scale-out SPI target."
+    },
+    {
+      "baseSchema": "truthsrc.application-composition-binding/v1",
+      "field": "api / monitorUi / configDefaults",
+      "original": "No dedicated SSE or static UI section",
+      "adapted": "Added api.sse, monitorUi, process.startupOrder, and provenance-tracked configDefaults[]",
+      "reason": "Wave 2b2 delivers 10+1 read-only REST/SSE endpoints and a 4K static monitor/control UI with strict LIVE/REPLAY and token isolation."
+    }
+  ],
+  "runtimeStack": {
+    "scala": "2.13.14",
+    "jdk": "11",
+    "akka": "2.6.20",
+    "scalaPB": "0.11.14",
+    "sbt": "1.9.9",
+    "sbtProtoc": "1.0.7",
+    "httpServer": "jdk-com-sun-httpserver",
+    "readSideStoreDefault": "sqlite-wal",
+    "frontendBuild": "vite-react-typescript-tailwind"
+  },
+  "runtime": {
+    "schemaVersion": "co-arising.runtime-binding/v2",
+    "deploymentTopology": "single-node",
+    "supportedTopologies": [
+      "single-node",
+      "clustered"
+    ],
+    "sqlDialect": "sqlite-wal",
+    "commandAskTimeoutSeconds": 5,
+    "conditionalEmission": {
+      "httpApi": "enabled",
+      "outboundConnectors": "disabled",
+      "readModelQueryService": "enabled"
+    }
+  },
+  "process": {
+    "deploymentModes": [
+      {
+        "mode": "co-located-modules",
+        "default": true,
+        "description": "Co-located in the same JVM as monarch-control-plane as strictly isolated modules (separate HTTP server/port, separate authenticator/tokens, separate SQLite store).",
+        "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.0 Decision 4 & §4.4 W2b2-T2"
+      },
+      {
+        "mode": "standalone-process",
+        "default": false,
+        "description": "Zero-code-change split into an independent monarch-readside JVM consuming the same journal read adapter.",
+        "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.0 Decision 4 & §4.4 W2b2-T2"
+      }
+    ],
+    "mainProcessRelationship": {
+      "writesToJournal": false,
+      "holdsPrivateKeys": false,
+      "sendsDomainCommands": false,
+      "sharedArtifactWith": "monarch-persistence (subpackage net.imadz.monarch.persistence.readside)",
+      "isolationBoundaries": [
+        "separate-http-port-and-router",
+        "separate-bearer-token-role-MonitorReadOnly",
+        "separate-sqlite-wal-storage-file",
+        "zero-dependency-on-write-actor-internals"
+      ]
+    },
+    "startupOrder": [
+      {
+        "step": 1,
+        "component": "ReadSideStoreSpi",
+        "action": "Open active SQLite WAL file (or configured SPI store), enforce PRAGMA journal_mode=WAL, synchronous=NORMAL, foreign_keys=ON, busy_timeout, and run schema migrations."
+      },
+      {
+        "step": 2,
+        "component": "WatermarkRecovery",
+        "action": "Load persisted (projectedSeq, perAggregateVersionMap, projectionPhase, haltReason) from active store; discard any incomplete blue-green shadow DB; preserve Halted phase fail-closed without auto-resume."
+      },
+      {
+        "step": 3,
+        "component": "ReadSideProjectionWorker",
+        "action": "Start single-writer projection consumer from projectedSeq + 1 (if Running); fold ProjectionEnvelope, run I-1..I-10 validator after each envelope, update lag metrics, and publish full-row patches to ReadSideSseHub."
+      },
+      {
+        "step": 4,
+        "component": "ReadSideHttpServer",
+        "action": "Bind JDK HttpServer on configured host:port with R-19 bounded daemon ThreadPoolExecutor, maxBodyBytes guard, MonitorReadOnly authenticator, and 10+1 GET-only routes + SSE hub."
+      },
+      {
+        "step": 5,
+        "component": "MonitorUiStaticServer",
+        "action": "Serve static 4K UI assets (production static bundle or Vite dev server) configured with read-only API base URL and separate control-plane API base URL."
+      }
+    ],
+    "shutdownOrder": [
+      "MonitorUiStaticServer",
+      "ReadSideHttpServer (close all active SSE connections & terminate bounded executor)",
+      "ReadSideProjectionWorker (drain current envelope transaction & flush watermark)",
+      "ReadSideStoreSpi (checkpoint WAL & close connections)"
+    ],
+    "watermarkRecovery": {
+      "watermarkKey": "(projectedSeq, persistenceId -> lastSequenceNr)",
+      "idempotencyKey": "(aggregateId, aggregateVersion)",
+      "onDuplicateEnvelope": "idempotent-noop",
+      "onSequenceGap": "fail-closed-halt-write-InvariantViolationView(SEQUENCE_GAP)",
+      "onUnknownEventType": "fail-closed-halt-write-InvariantViolationView(UNKNOWN_EVENT_TYPE)",
+      "onInvariantViolation": "fail-closed-halt-write-InvariantViolationView(I-1..I-10)",
+      "onHaltedRestart": "preserve-halted-until-audited-blue-green-rebuild"
+    }
+  },
+  "readside": {
+    "schemaVersion": "co-arising.readside-binding/v2",
+    "wire": {
+      "envelopeVersion": 1,
+      "eventRegistryRef": "knowledge_base/monarch/monarch_v0_4_p0_event_and_projection_contract.md#2",
+      "registeredEventCount": 63,
+      "canonicalLanes": [
+        "PHYSICAL",
+        "JUDGMENT",
+        "CONTROL"
+      ]
+    },
+    "store": {
+      "schemaVersion": "truthsrc.journal-readside/v2",
+      "id": "MonarchReadSideStore",
+      "version": "1",
+      "dialect": "sqlite-wal",
+      "tablePrefix": "monarch_rs_",
+      "source": {
+        "id": "monarch-akka-journal",
+        "version": "1"
+      },
+      "identity": {
+        "kind": "envelope-resource"
+      },
+      "streamKind": "projection-envelope",
+      "pollIntervalMillis": 100,
+      "closeTimeoutMillis": 10000,
+      "pageSize": 200,
+      "maxPayloadBytes": 65536,
+      "maxPending": 256,
+      "sqlite": {
+        "journalMode": "WAL",
+        "synchronous": "NORMAL",
+        "concurrencyModel": "single-writer-multi-reader",
+        "filePathConfigKey": "monarch.readside.store.sqlitePath",
+        "defaultFilePath": "./data/monarch-readside/readside.db",
+        "blueGreenAtomicSwap": {
+          "enabled": true,
+          "slotFiles": [
+            "readside.blue.db",
+            "readside.green.db"
+          ],
+          "pointerFile": "readside.active.slot",
+          "switchSemantics": "atomic-rename-after-full-replay-and-invariant-verification"
+        }
+      },
+      "retention": {
+        "timelineHotRetentionDaysConfigKey": "monarch.readside.timeline.retentionDays",
+        "defaultTimelineHotRetentionDays": 30,
+        "recommendedRangeDays": [
+          1,
+          90
+        ],
+        "ssePatchRingBufferSizeConfigKey": "monarch.readside.sse.patchBufferSize",
+        "defaultSsePatchRingBufferSize": 10000
+      }
+    },
+    "materializedViews": [
+      {
+        "name": "WorkOrderView",
+        "table": "monarch_rs_work_order_view",
+        "strategy": "dedicated-table",
+        "refreshMode": "stream",
+        "primaryKey": [
+          "workOrderId"
+        ],
+        "servesReadModels": [
+          "WorkOrderView"
+        ],
+        "indexes": [
+          {
+            "name": "idx_wo_phase",
+            "keys": [
+              "phase"
+            ]
+          },
+          {
+            "name": "idx_wo_activation_key",
+            "keys": [
+              "activationKey"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "LotView",
+        "table": "monarch_rs_lot_view",
+        "strategy": "dedicated-table",
+        "refreshMode": "stream",
+        "primaryKey": [
+          "originalLotId"
+        ],
+        "servesReadModels": [
+          "LotView"
+        ],
+        "indexes": [
+          {
+            "name": "idx_lot_work_order",
+            "keys": [
+              "workOrderId"
+            ]
+          },
+          {
+            "name": "idx_lot_runnable",
+            "keys": [
+              "isRunnable"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "ControlPlaneView",
+        "table": "monarch_rs_control_plane_view",
+        "strategy": "dedicated-table",
+        "refreshMode": "stream",
+        "primaryKey": [
+          "singletonId"
+        ],
+        "servesReadModels": [
+          "ControlPlaneView"
+        ],
+        "indexes": []
+      },
+      {
+        "name": "EquipmentAreaView",
+        "table": "monarch_rs_equipment_area_view",
+        "strategy": "dedicated-table",
+        "refreshMode": "stream",
+        "primaryKey": [
+          "areaId"
+        ],
+        "servesReadModels": [
+          "EquipmentAreaView"
+        ],
+        "indexes": []
+      },
+      {
+        "name": "TimelineView",
+        "table": "monarch_rs_timeline_view",
+        "strategy": "dedicated-table",
+        "refreshMode": "stream",
+        "primaryKey": [
+          "globalSeq"
+        ],
+        "servesReadModels": [
+          "TimelineView"
+        ],
+        "indexes": [
+          {
+            "name": "idx_timeline_correlation",
+            "keys": [
+              "correlationId",
+              "globalSeq"
+            ]
+          },
+          {
+            "name": "idx_timeline_aggregate",
+            "keys": [
+              "aggregateId",
+              "globalSeq"
+            ]
+          },
+          {
+            "name": "idx_timeline_occurred",
+            "keys": [
+              "occurredAtMillis"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "InvariantViolationView",
+        "table": "monarch_rs_invariant_violation_view",
+        "strategy": "dedicated-table",
+        "refreshMode": "stream",
+        "primaryKey": [
+          "violationId"
+        ],
+        "servesReadModels": [
+          "InvariantViolationView"
+        ],
+        "indexes": [
+          {
+            "name": "idx_violation_seq",
+            "keys": [
+              "globalSeq"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "SplitMergeEdge",
+        "table": "monarch_rs_split_merge_edge",
+        "strategy": "dedicated-table",
+        "refreshMode": "stream",
+        "primaryKey": [
+          "edgeId"
+        ],
+        "servesReadModels": [
+          "SplitMergeEdge",
+          "BranchView"
+        ],
+        "indexes": [
+          {
+            "name": "idx_edge_lot",
+            "keys": [
+              "originalLotId",
+              "globalSeq"
+            ]
+          },
+          {
+            "name": "idx_edge_work_order",
+            "keys": [
+              "workOrderId",
+              "globalSeq"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "api": {
+    "bindHostConfigKey": "monarch.readside.http.bindHost",
+    "defaultBindHost": "127.0.0.1",
+    "bindPortConfigKey": "monarch.readside.http.bindPort",
+    "defaultBindPort": 8082,
+    "controlPlanePortNote": "Separate from monarch-control-plane HTTP port (default 8081) for route-layer physical isolation.",
+    "allowedHttpMethods": [
+      "GET"
+    ],
+    "nonGetResponseStatus": 405,
+    "authz": {
+      "scheme": "Bearer",
+      "requiredRole": "MonitorReadOnly",
+      "rejectControlTokenStatus": 403,
+      "missingOrInvalidTokenStatus": 401
+    },
+    "limits": {
+      "askMillis": 5000,
+      "closeMillis": 10000,
+      "maxPending": 256,
+      "bodyBytes": 65536,
+      "blockingThreads": 4,
+      "maxSseClients": 64,
+      "defaultPageLimit": 100,
+      "maxPageLimit": 1000
+    },
+    "endpoints": [
+      {
+        "id": "health",
+        "method": "GET",
+        "path": "/monitor/health",
+        "queryParams": [],
+        "description": "projectedSeq, journalHeadSeq, lag, lagMillis, invariantStatus, projectionPhase, dataSourceMode"
+      },
+      {
+        "id": "snapshot",
+        "method": "GET",
+        "path": "/monitor/snapshot",
+        "queryParams": [
+          "workOrderId",
+          "seq",
+          "limit",
+          "offset"
+        ],
+        "description": "Full 4-table + violations snapshot at snapshotSeq"
+      },
+      {
+        "id": "stream",
+        "method": "GET",
+        "path": "/monitor/stream",
+        "queryParams": [
+          "lastSeenSeq"
+        ],
+        "contentType": "text/event-stream",
+        "description": "SSE full-row view patches with id=globalSeq; emits snapshot-required on gap or slow client"
+      },
+      {
+        "id": "workOrderById",
+        "method": "GET",
+        "path": "/monitor/work-orders/{id}",
+        "queryParams": [
+          "limit",
+          "offset"
+        ],
+        "description": "Single WorkOrderView + paginated LotView list"
+      },
+      {
+        "id": "lotById",
+        "method": "GET",
+        "path": "/monitor/lots/{id}",
+        "queryParams": [],
+        "description": "Single LotView with activeHolds, activeProcessBatches(>0), pendingBreakpoints, HistorySummary"
+      },
+      {
+        "id": "lotBranches",
+        "method": "GET",
+        "path": "/monitor/lots/{id}/branches",
+        "queryParams": [
+          "limit",
+          "offset"
+        ],
+        "description": "Paginated SplitMergeEdge + BranchView topology for L0/L1 split-merge timeline drawer"
+      },
+      {
+        "id": "areaById",
+        "method": "GET",
+        "path": "/monitor/areas/{id}",
+        "queryParams": [
+          "limit",
+          "offset"
+        ],
+        "description": "EquipmentAreaView + single-source units + Gate records"
+      },
+      {
+        "id": "controlPlane",
+        "method": "GET",
+        "path": "/monitor/control-plane",
+        "queryParams": [
+          "scope"
+        ],
+        "description": "ControlPlaneView (4-layer generations, barrier, U-3 excludedAreas, sanitized token audits, breakpoint rules)"
+      },
+      {
+        "id": "timeline",
+        "method": "GET",
+        "path": "/monitor/timeline",
+        "queryParams": [
+          "correlationId",
+          "aggregateId",
+          "fromSeq",
+          "limit"
+        ],
+        "mandatoryFilterAnyOf": [
+          "correlationId",
+          "aggregateId"
+        ],
+        "description": "Paginated 3-lane timeline drilldown; forbids full-table scan without correlationId or aggregateId"
+      },
+      {
+        "id": "violations",
+        "method": "GET",
+        "path": "/monitor/violations",
+        "queryParams": [
+          "limit",
+          "offset"
+        ],
+        "description": "InvariantViolationView fail-closed halt records"
+      },
+      {
+        "id": "equipmentProgress",
+        "method": "GET",
+        "path": "/monitor/equipment/{id}/progress",
+        "queryParams": [
+          "window"
+        ],
+        "description": "Low-frequency heartbeat aggregation + honest P2 high-frequency FDC sampling placeholder"
+      }
+    ],
+    "sse": {
+      "protocol": "Server-Sent Events (text/event-stream)",
+      "resumeHeader": "Last-Event-ID",
+      "resumeQueryParam": "lastSeenSeq",
+      "patchShape": "{seq, table, key, op: 'upsert'|'delete', view: {...fullRow...}}",
+      "gapEventName": "snapshot-required",
+      "slowClientPolicy": "drop-stream-emit-snapshot-required-never-backpressure-projection",
+      "heartbeatIntervalMillisConfigKey": "monarch.readside.sse.heartbeatMillis",
+      "defaultHeartbeatIntervalMillis": 15000,
+      "perClientQueueCapacityConfigKey": "monarch.readside.sse.clientQueueCapacity",
+      "defaultPerClientQueueCapacity": 256
+    }
+  },
+  "monitorUi": {
+    "rootDir": "monitor-ui",
+    "designMockupPath": "knowledge_base/monarch/monarch-monitor-4k-12areas-2026-12-23.html",
+    "viewportTarget": "3840x2160",
+    "layoutScaling": "4k-3840x2160-adaptive-scale",
+    "productBoundary": "Standalone Monarch Monitor & Control product frontend (completely independent from internal pipeline telemetry dashboard tools/dashboard/)",
+    "staticServing": {
+      "devMode": "vite dev server (default port 5173) proxying /monitor/* to readside API and /control/* to control-plane API",
+      "prodMode": "pre-built static bundle (monitor-ui/dist) served by read-only static asset server or reverse proxy with strict CSP and zero secrets"
+    },
+    "apiConnections": {
+      "readSideBaseUrlConfigKey": "VITE_MONARCH_READSIDE_BASE_URL",
+      "defaultReadSideBaseUrl": "http://127.0.0.1:8082",
+      "controlPlaneBaseUrlConfigKey": "VITE_MONARCH_CONTROL_PLANE_BASE_URL",
+      "defaultControlPlaneBaseUrl": "http://127.0.0.1:8081",
+      "tokenSeparation": "Read-only session uses MonitorReadOnly token; elevating to Control mode requires separate ControlOperator/ControlAdmin authentication and changes top-bar theme."
+    },
+    "defaults": {
+      "dataSourceMode": "Live",
+      "authzMode": "ReadOnly",
+      "l1AxisDefault": "EVENT-ORDER",
+      "l1BandwidthDefault": "ITEMS",
+      "l0SparklineHeightPx": 12,
+      "lagDegradedThresholdMillis": 5000,
+      "breakpointRemindMinutes": 15,
+      "breakpointEscalateMinutes": 60,
+      "breakpointAutoRelease": false
+    }
+  },
+  "spiSeamBindings": [
+    {
+      "id": "readside-store-spi",
+      "port": "net.imadz.monarch.persistence.readside.ReadSideStoreSpi",
+      "role": "adapter",
+      "defaultImplementation": "net.imadz.monarch.persistence.readside.SqliteReadSideStore",
+      "replaceableBy": [
+        "PostgresReadSideStore (scale-out SPI target)"
+      ],
+      "sourceFile": "src/main/scala/net/imadz/monarch/persistence/readside/SqliteReadSideStore.scala"
+    },
+    {
+      "id": "readside-authenticator-spi",
+      "port": "net.imadz.monarch.persistence.readside.ReadSideAuthenticator",
+      "role": "adapter",
+      "defaultImplementation": "net.imadz.monarch.persistence.readside.ReadSideAuthenticator.bearer",
+      "replaceableBy": [
+        "JWT/OIDC MonitorReadOnly verifier"
+      ],
+      "sourceFile": "src/main/scala/net/imadz/monarch/persistence/readside/ReadSideHttpRoutes.scala"
+    },
+    {
+      "id": "journal-envelope-source-spi",
+      "port": "net.imadz.monarch.persistence.readside.JournalEnvelopeSource",
+      "role": "adapter",
+      "defaultImplementation": "net.imadz.monarch.persistence.readside.JournalEnvelopeAdapter",
+      "replaceableBy": [
+        "Akka Persistence Query ReadJournal adapter"
+      ],
+      "sourceFile": "src/main/scala/net/imadz/monarch/persistence/readside/JournalEnvelopeAdapter.scala"
+    },
+    {
+      "id": "fdc-progress-sampler-spi",
+      "port": "net.imadz.monarch.persistence.readside.FdcProgressSampler",
+      "role": "extension",
+      "defaultImplementation": "net.imadz.monarch.persistence.readside.HeartbeatOnlyFdcSampler",
+      "replaceableBy": [
+        "P2 time-series FDC sampler"
+      ],
+      "sourceFile": "src/main/scala/net/imadz/monarch/persistence/readside/ReadSideHttpRoutes.scala"
+    }
+  ],
+  "configDefaults": [
+    {
+      "configKey": "monarch.readside.store.dialect",
+      "defaultValue": "sqlite-wal",
+      "type": "enum(sqlite-wal|postgresql)",
+      "configurable": true,
+      "spiReplaceable": true,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.4 finalized default #1"
+    },
+    {
+      "configKey": "monarch.readside.store.sqlitePath",
+      "defaultValue": "./data/monarch-readside/readside.db",
+      "type": "path",
+      "configurable": true,
+      "spiReplaceable": true,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.4 finalized default #1 (SQLite WAL blue-green file)"
+    },
+    {
+      "configKey": "monarch.readside.timeline.retentionDays",
+      "defaultValue": 30,
+      "type": "int(1..90)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.4 finalized default #2 & P0 §4.3"
+    },
+    {
+      "configKey": "monarch.readside.http.bindHost",
+      "defaultValue": "127.0.0.1",
+      "type": "string",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.0 Decision 2 & ControlPlaneHttpRoutes convention"
+    },
+    {
+      "configKey": "monarch.readside.http.bindPort",
+      "defaultValue": 8082,
+      "type": "int(0..65535)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.0 Decision 2 (isolated from control-plane port)"
+    },
+    {
+      "configKey": "monarch.readside.http.maxBodyBytes",
+      "defaultValue": 65536,
+      "type": "int(>=1)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-persistence/AGENTS.md R-19 & application-composition-binding-v1 limits.bodyBytes"
+    },
+    {
+      "configKey": "monarch.readside.http.blockingThreads",
+      "defaultValue": 4,
+      "type": "int(>=1)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-persistence/AGENTS.md R-19 bounded ThreadPoolExecutor"
+    },
+    {
+      "configKey": "monarch.readside.sse.maxClients",
+      "defaultValue": 64,
+      "type": "int(>=1)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-persistence/AGENTS.md R-19 & wave_2b2/readside_api_sse_stream.ears"
+    },
+    {
+      "configKey": "monarch.readside.sse.patchBufferSize",
+      "defaultValue": 10000,
+      "type": "int(>=1)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-monitor-projection-backend-design-2026-12-23.md §1.4 lastSeenSeq catch-up window"
+    },
+    {
+      "configKey": "monarch.readside.sse.clientQueueCapacity",
+      "defaultValue": 256,
+      "type": "int(>=1)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-monitor-projection-backend-design-2026-12-23.md §3.1 slow-client fallback"
+    },
+    {
+      "configKey": "monarch.readside.sse.heartbeatMillis",
+      "defaultValue": 15000,
+      "type": "int(>=1000)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-monitor-projection-backend-design-2026-12-23.md §3.1 SSE keep-alive"
+    },
+    {
+      "configKey": "monarch.readside.projection.pollIntervalMillis",
+      "defaultValue": 100,
+      "type": "int(10..60000)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "persistence-readside-binding-v1.schema.json store.pollIntervalMillis"
+    },
+    {
+      "configKey": "monarch.readside.http.defaultPageLimit",
+      "defaultValue": 100,
+      "type": "int(1..1000)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-monitor-projection-backend-design-2026-12-23.md §3.3 pagination cap"
+    },
+    {
+      "configKey": "monarch.readside.http.maxPageLimit",
+      "defaultValue": 1000,
+      "type": "int(>=1)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-monitor-projection-backend-design-2026-12-23.md §3.3 pagination cap"
+    },
+    {
+      "configKey": "monarch.monitor.lagDegradedThresholdMillis",
+      "defaultValue": 5000,
+      "type": "int(>=100)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch-monitor-requirements-final-2026-12-23.md §6 Missing #2 projection honesty"
+    },
+    {
+      "configKey": "monarch.controlplane.breakpoint.remindMinutes",
+      "defaultValue": 15,
+      "type": "int(>=1)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.0 Decision 3 (15m remind / 60m escalate / never auto-release)"
+    },
+    {
+      "configKey": "monarch.controlplane.breakpoint.escalateMinutes",
+      "defaultValue": 60,
+      "type": "int(>=1)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.0 Decision 3 (15m remind / 60m escalate / never auto-release)"
+    },
+    {
+      "configKey": "monarch.monitor.ui.l1AxisDefault",
+      "defaultValue": "EVENT-ORDER",
+      "type": "enum(EVENT-ORDER|WALL-TIME)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.4 finalized default #3"
+    },
+    {
+      "configKey": "monarch.monitor.ui.l1BandwidthDefault",
+      "defaultValue": "ITEMS",
+      "type": "enum(ITEMS|AMOUNT_MINOR)",
+      "configurable": true,
+      "spiReplaceable": false,
+      "provenance": "monarch_v0_4_rewrite_execution_plan.md §4.4 finalized default #3"
+    }
+  ]
+}

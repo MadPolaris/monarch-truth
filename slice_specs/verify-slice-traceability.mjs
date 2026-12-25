@@ -290,6 +290,10 @@ function scanScalaSpecAnchors(earsByBasename, { specLock = false, tckScopes = []
       fail("MALFORMED_CONTRACT_TCK", `${rel} is missing locked source/sourceSha256/abstract class header.`);
       continue;
     }
+    if (text.includes("[object Object]") || /Outcome\.Transitioned\([^,]+,\s*""\)/.test(text)) {
+      fail("CORRUPTED_CONTRACT_TCK", `${rel} contains corrupted '[object Object]' or empty Outcome.Transitioned assertion.`);
+      continue;
+    }
     const earsInfo = earsByBasename.get(srcMatch[1]);
     if (!earsInfo) {
       fail("ORPHAN_CONTRACT_TCK", `${rel} references unknown EARS source '${srcMatch[1]}'.`);

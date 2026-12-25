@@ -87,7 +87,7 @@ rules:
 
   [UI_PATCH_HEALTHY_CONSERVED_CTRL] WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and not isPatchHalted and deltaZero and isLiveCtrl
                                  WHEN ApplyProjectionPatch
-                                 SHALL transition connectionState -> Synced
+                                 SHALL transition connectionState -> patchConnection
                                  post:
                                    ui.connectionState' = patchConnection
                                    ui.controlChannelEnabled' = true
@@ -105,7 +105,7 @@ rules:
 
   [UI_PATCH_HEALTHY_CONSERVED_RO] WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and not isPatchHalted and deltaZero and not isLiveCtrl
                                  WHEN ApplyProjectionPatch
-                                 SHALL transition connectionState -> Synced
+                                 SHALL transition connectionState -> patchConnection
                                  post:
                                    ui.connectionState' = patchConnection
                                    ui.controlChannelEnabled' = false
@@ -123,7 +123,7 @@ rules:
 
   [UI_PATCH_BREACH_CTRL]         WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and not isPatchHalted and deltaNonZero and isLiveCtrl
                                  WHEN ApplyProjectionPatch
-                                 SHALL transition connectionState -> Synced
+                                 SHALL transition connectionState -> patchConnection
                                  post:
                                    ui.connectionState' = patchConnection
                                    ui.controlChannelEnabled' = true
@@ -141,7 +141,7 @@ rules:
 
   [UI_PATCH_BREACH_RO]           WHILE modeOk and not zeroItemBatchPresent and not historyTimestampSynthesized and not autoReleaseAttempted and metricsNonNeg and conwipMatches and devMatches and not isPatchHalted and deltaNonZero and not isLiveCtrl
                                  WHEN ApplyProjectionPatch
-                                 SHALL transition connectionState -> Synced
+                                 SHALL transition connectionState -> patchConnection
                                  post:
                                    ui.connectionState' = patchConnection
                                    ui.controlChannelEnabled' = false
