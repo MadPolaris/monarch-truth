@@ -563,10 +563,18 @@
           "kind": "int",
           "min": 0,
           "persistence": "durable"
+        },
+        "waitingJoinZero": {
+          "kind": "bool",
+          "persistence": "durable"
+        },
+        "activeBranchLe1": {
+          "kind": "bool",
+          "persistence": "durable"
         }
       },
       "liveness": {
-        "goal": "lot.lotPhase == \"Terminal\" and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == \"None\" and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems",
+        "goal": "lot.lotPhase == \"Terminal\" and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == \"None\" and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.waitingJoinZero and lot.activeBranchLe1",
         "stateFields": [
           "lotPhase",
           "awaitingToken",
@@ -577,7 +585,9 @@
           "decisionTimedOut",
           "stepToNextOutcomeArmed",
           "allItemsSettled",
-          "hasUncertainItems"
+          "hasUncertainItems",
+          "waitingJoinZero",
+          "activeBranchLe1"
         ],
         "maxSteps": 6,
         "auditProjections": true,
@@ -593,8 +603,8 @@
           "breakpointHoldsCount": "[PROVEN] unbounded breakpoint hold counter coupled 1:1 to matrix enum holdKind via AX-LOT-HOLD",
           "tokenGen": "[PROVEN] unbounded monotonic token generation >= 1 when Active via AX-LOT-GEN",
           "historyVisitCount": "[ASSUMPTION] monotonic node visit counter; assumed orthogonal to Terminal closure (verified per-slice in SettleFeedback)",
-          "activeBranchCount": "[ASSUMPTION] unbounded fork/join active branch counter; fork/join convergence verified per-slice in RecordTopologyEdge",
-          "waitingJoinCount": "[ASSUMPTION] unbounded join barrier counter; waitingJoinCount==0 terminal-closure gate checked per-slice in ReleaseHold/UpdateToken/ReleaseBreakpointHold/RecordTopologyEdge, abstracted as free int in discrete liveness",
+          "activeBranchCount": "[PROVEN] unbounded fork/join branch counter coupled 1:1 to matrix boolean activeBranchLe1 (activeBranchCount <= 1 vs > 1) via AX-LOT-PHASE & AX-LOT-JOIN; fork/join convergence (waitingJoinCount <= activeBranchCount) verified per-slice by Z3 in RecordTopologyEdge",
+          "waitingJoinCount": "[PROVEN] unbounded join barrier counter coupled 1:1 to matrix boolean waitingJoinZero (waitingJoinCount == 0 vs > 0) via AX-LOT-PHASE & AX-LOT-JOIN; relative waitingJoinCount < vs == activeBranchCount guard verified per-slice by Z3 in RecordTopologyEdge",
           "totalItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
           "totalAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
           "completedItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
@@ -607,7 +617,8 @@
           "inFlightAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
           "pendingBreakpointItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
           "pendingBreakpointAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3"
-        }
+        },
+        "maxCells": 1024
       },
       "companionDimensions": [
         {

@@ -10,7 +10,7 @@
 | `ControlPlane` | `es-aggregate` | 384 | 300 | 84 | 17 (15+2) | 6528 | 1428 | 0 | 0 | 0 | 24 | 4 | 2 | PASS |
 | `EquipmentHost` | `es-aggregate` | 80 | 66 | 14 | 10 (8+2) | 800 | 140 | 0 | 0 | 0 | 3 | 10 | 2 | PASS |
 | `EquipmentManager` | `es-aggregate` | 32 | 8 | 24 | 11 (9+2) | 352 | 264 | 0 | 0 | 0 | 8 | 7 | 4 | PASS |
-| `Lot` | `es-aggregate` | 3072 | 2878 | 194 | 17 (15+2) | 52224 | 3298 | 0 | 0 | 0 | 36 | 15 | 3 | PASS |
+| `Lot` | `es-aggregate` | 12288 | 11710 | 578 | 17 (15+2) | 208896 | 9826 | 0 | 0 | 0 | 76 | 17 | 1 | PASS |
 | `MonitorUi` | `ui` | 480 | 420 | 60 | 6 (4+2) | 2880 | 360 | 0 | 0 | 0 | 16 | 10 | 3 | PASS |
 | `ReadSideApi` | `readside` | 24 | 9 | 15 | 6 (4+2) | 144 | 90 | 0 | 0 | 0 | 6 | 3 | 4 | PASS |
 | `ReadSideProjection` | `readside` | 96 | 48 | 48 | 7 (5+2) | 672 | 336 | 0 | 0 | 0 | 18 | 37 | 4 | PASS |
@@ -29,8 +29,6 @@
 | `EquipmentManager` | `maxBatchItems` | `int` | `ASSUMPTION` | configured positive max single-batch item cap (>=1); assumed static during liveness transitions |
 | `EquipmentManager` | `maxConcurrentBatches` | `int` | `ASSUMPTION` | configured positive concurrency cap (>=1); assumed static during liveness transitions |
 | `Lot` | `historyVisitCount` | `int` | `ASSUMPTION` | monotonic node visit counter; assumed orthogonal to Terminal closure (verified per-slice in SettleFeedback) |
-| `Lot` | `activeBranchCount` | `int` | `ASSUMPTION` | unbounded fork/join active branch counter; fork/join convergence verified per-slice in RecordTopologyEdge |
-| `Lot` | `waitingJoinCount` | `int` | `ASSUMPTION` | unbounded join barrier counter; waitingJoinCount==0 terminal-closure gate checked per-slice in ReleaseHold/UpdateToken/ReleaseBreakpointHold/RecordTopologyEdge, abstracted as free int in discrete liveness |
 | `MonitorUi` | `timelineAxisMode` | `enum` | `ASSUMPTION` | UI drawer display axis toggle (EventOrder/WallTime); orthogonal to Live/ReadOnly/Connected goal |
 | `MonitorUi` | `bandwidthEncoding` | `enum` | `ASSUMPTION` | UI drawer display bandwidth toggle (Items/AmountMinor); orthogonal to Live/ReadOnly/Connected goal |
 | `MonitorUi` | `conservationRedAlert` | `bool` | `ASSUMPTION` | visual alert flag derived from live d != 0; orthogonal to Live/ReadOnly/Connected goal |
@@ -162,7 +160,7 @@
 
 ### Aggregate: `Lot` (`PASS`)
 
-- **Goal**: `lot.lotPhase == "Terminal" and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems`
+- **Goal**: `lot.lotPhase == "Terminal" and not lot.awaitingToken and not lot.tokenFresh and lot.holdKind == "None" and not lot.decisionPending and not lot.decisionTimerActive and not lot.decisionTimedOut and not lot.stepToNextOutcomeArmed and lot.allItemsSettled and not lot.hasUncertainItems and lot.waitingJoinZero and lot.activeBranchLe1`
 - **Z3 Pruning Proof Axioms**: `[AX-LOT-CONS]`, `[AX-LOT-GEN]`, `[AX-LOT-HIST]`, `[AX-LOT-HOLD]`, `[AX-LOT-JOIN]`, `[AX-LOT-PHASE]`
 
 | Field | Type | Persistence | Partition / Domain | Matrix / Crash | Classification | Rationale |
@@ -193,26 +191,28 @@
 | `tokenFresh` | `bool` | `transient` | `false \| true` | IN_MATRIX + CRASH | `MATRIX` | included directly in discrete Cartesian matrix |
 | `historyVisitCount` | `int` | `durable` | `int (Z3 symbolic unbounded)` | PROJECTED | `ASSUMPTION` | monotonic node visit counter; assumed orthogonal to Terminal closure (verified per-slice in SettleFeedback) |
 | `tokenGen` | `int` | `durable` | `int (Z3 symbolic unbounded)` | PROJECTED | `PROVEN` | unbounded monotonic token generation >= 1 when Active via AX-LOT-GEN |
-| `activeBranchCount` | `int` | `durable` | `int (Z3 symbolic unbounded)` | PROJECTED | `ASSUMPTION` | unbounded fork/join active branch counter; fork/join convergence verified per-slice in RecordTopologyEdge |
-| `waitingJoinCount` | `int` | `durable` | `int (Z3 symbolic unbounded)` | PROJECTED | `ASSUMPTION` | unbounded join barrier counter; waitingJoinCount==0 terminal-closure gate checked per-slice in ReleaseHold/UpdateToken/ReleaseBreakpointHold/RecordTopologyEdge, abstracted as free int in discrete liveness |
+| `activeBranchCount` | `int` | `durable` | `int (Z3 symbolic unbounded)` | PROJECTED | `PROVEN` | unbounded fork/join branch counter coupled 1:1 to matrix boolean activeBranchLe1 (activeBranchCount <= 1 vs > 1) via AX-LOT-PHASE & AX-LOT-JOIN; fork/join convergence (waitingJoinCount <= activeBranchCount) verified per-slice by Z3 in RecordTopologyEdge |
+| `waitingJoinCount` | `int` | `durable` | `int (Z3 symbolic unbounded)` | PROJECTED | `PROVEN` | unbounded join barrier counter coupled 1:1 to matrix boolean waitingJoinZero (waitingJoinCount == 0 vs > 0) via AX-LOT-PHASE & AX-LOT-JOIN; relative waitingJoinCount < vs == activeBranchCount guard verified per-slice by Z3 in RecordTopologyEdge |
+| `waitingJoinZero` | `bool` | `durable` | `false \| true` | IN_MATRIX | `MATRIX` | included directly in discrete Cartesian matrix |
+| `activeBranchLe1` | `bool` | `durable` | `false \| true` | IN_MATRIX | `MATRIX` | included directly in discrete Cartesian matrix |
 
 | Action Slice | Referenced Discrete Fields | Outcome Distribution Across Valid States | Gaps |
 | :--- | :--- | :--- | ---: |
-| `Lot.ApplyBreakpointDisposition` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:96, REJECT:98 | 0 |
-| `Lot.ApplyDisposition` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:80, REJECT:114 | 0 |
-| `Lot.ApplyHold` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:192, REJECT:2 | 0 |
-| `Lot.AwaitDecisionPoint` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:160, REJECT:34 | 0 |
-| `Lot.DecisionTimeoutTick` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT:194 | 0 |
-| `Lot.DispatchProcessBatch` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:8, REJECT:186 | 0 |
-| `Lot.InitializeLot` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:1, REJECT:193 | 0 |
-| `Lot.MarkAwaitingToken` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT:192, REJECT:2 | 0 |
-| `Lot.OnRecoveryCompleted` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT:194 | 0 |
-| `Lot.RecordTopologyEdge` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:192, REJECT:2 | 0 |
-| `Lot.ReleaseBreakpointHold` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:96, REJECT:98 | 0 |
-| `Lot.ReleaseHold` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:112, REJECT:82 | 0 |
-| `Lot.SettleFeedback` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:193, REJECT:1 | 0 |
-| `Lot.TimeElapsed` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT:194 | 0 |
-| `Lot.UpdateToken` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems` | ACCEPT_OR_REJECT:192, REJECT:2 | 0 |
+| `Lot.ApplyBreakpointDisposition` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:288, REJECT:290 | 0 |
+| `Lot.ApplyDisposition` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:240, REJECT:338 | 0 |
+| `Lot.ApplyHold` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:576, REJECT:2 | 0 |
+| `Lot.AwaitDecisionPoint` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:480, REJECT:98 | 0 |
+| `Lot.DecisionTimeoutTick` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT:578 | 0 |
+| `Lot.DispatchProcessBatch` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:24, REJECT:554 | 0 |
+| `Lot.InitializeLot` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:1, REJECT:577 | 0 |
+| `Lot.MarkAwaitingToken` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT:576, REJECT:2 | 0 |
+| `Lot.OnRecoveryCompleted` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT:578 | 0 |
+| `Lot.RecordTopologyEdge` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:576, REJECT:2 | 0 |
+| `Lot.ReleaseBreakpointHold` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:288, REJECT:290 | 0 |
+| `Lot.ReleaseHold` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:336, REJECT:242 | 0 |
+| `Lot.SettleFeedback` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:577, REJECT:1 | 0 |
+| `Lot.TimeElapsed` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT:578 | 0 |
+| `Lot.UpdateToken` | `lotPhase`, `awaitingToken`, `tokenFresh`, `holdKind`, `decisionPending`, `decisionTimerActive`, `decisionTimedOut`, `stepToNextOutcomeArmed`, `allItemsSettled`, `hasUncertainItems`, `waitingJoinZero`, `activeBranchLe1` | ACCEPT_OR_REJECT:576, REJECT:2 | 0 |
 
 ### Aggregate: `MonitorUi` (`PASS`)
 
