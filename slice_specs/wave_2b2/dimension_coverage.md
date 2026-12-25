@@ -1,5 +1,7 @@
 # Wave 2b2 EARS Dimension Coverage Matrix (`dimension_coverage.md`)
 
+> **Authoritative Machine-Generated Cartesian Proof**: See [`../coverage_matrix.generated.md`](../coverage_matrix.generated.md) (and `.json`), generated deterministically by `truthsrc coverage-matrix` (`--tier0` step `ears_coverage_matrix`, fail-closed on any `COVERAGE_MATRIX_GAP`, `BLACK_HOLE_SINK`, `CRASH_*`, or undeclared projection across all 8 aggregates in `wave_2a2` + `wave_2b1` + `wave_2b2`). This document serves as the human-readable line-number index for Wave 2b2.
+
 - **Scope**: All 13 `.ears` specifications under `knowledge_base/monarch/slice_specs/wave_2b2/` (181 atomic rules across 3 read-only/UI aggregates: `ReadSideProjection` (`role="readside"`, `events=[]`, SQLite-persisted fields `persistence="durable"`, only `rebuildShadowReady`/`journalCursorCaughtUp` `transient` with `resetValue=false`), `ReadSideApi` (`role="readside"`, `events=[]`), `MonitorUi` (`role="ui"`, `events=[]`); zero sampling, zero omitted files).
 - **Status**: **VERIFIED & LOCKED** (`R-12` + `R-13` + `R-14` + `R-16` + Z3 `QF_AUFLIA` + `--strict-reject-branches` + 3D `companionDimensions` (`items`/`amountMinor`/`bytes`) + whole-aggregate liveness & honest implicit Crash recovery: `ReadSideProjection` 24/24, `ReadSideApi` 15/15, `MonitorUi` 60/60).
 - **Legend**:

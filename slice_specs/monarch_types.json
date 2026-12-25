@@ -1,5 +1,5 @@
 {
-  "$comment": "Monarch 0.4.0 Tier-1 EARS Standalone Symbol Table (for metarch-truthsrc check-spec/emit-tests --types). Covers all 5 canonical aggregates & all 63 P0 \u00a72 events; 3-way verified in --tier0.",
+  "$comment": "Monarch 0.4.0 Tier-1 EARS Standalone Symbol Table (for metarch-truthsrc check-spec/emit-tests --types). Covers all 5 canonical aggregates & all 63 P0 §2 events; 3-way verified in --tier0.",
   "aggregates": {
     "WorkOrder": {
       "aliases": [
@@ -171,7 +171,37 @@
           "feederBlockedBy",
           "tombstoneTimerActive"
         ],
-        "maxSteps": 4
+        "maxSteps": 4,
+        "auditProjections": true,
+        "projectedFieldsRationale": {
+          "recordExists": "[PROVEN] boolean derived 1:1 from matrix enum phase != \"Uninitialized\" via AX-WO-PHASE",
+          "tombstoned": "[PROVEN] boolean derived 1:1 from matrix enum phase == \"Tombstoned\" via AX-WO-PHASE",
+          "hasTotalRegisteredItems": "[ASSUMPTION] static WorkOrder registration flag; assumed unchanged during phase liveness (checked per-slice by Z3)",
+          "totalRegisteredItems": "[ASSUMPTION] static registered total items; conservation checked per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "hasTotalRegisteredAmountMinor": "[ASSUMPTION] static WorkOrder amount registration flag; assumed unchanged during phase liveness (checked per-slice by Z3)",
+          "totalRegisteredAmountMinor": "[ASSUMPTION] static registered total amountMinor; conservation checked per-slice by Z3",
+          "maxInFlightItems": "[ASSUMPTION] configured CONWIP max items cap (>=1); assumed static during phase liveness",
+          "maxInFlightBytesEnabled": "[ASSUMPTION] configured CONWIP byte-cap toggle; assumed static during phase liveness",
+          "maxInFlightBytes": "[ASSUMPTION] configured CONWIP max bytes cap (>=1); assumed static during phase liveness",
+          "activeWipItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "activeWipBytes": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "inFlightItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "uncertainHeldItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "pendingBreakpointItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "scannedItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "dispatchedItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "businessRejectedItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "completedItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "failedItems": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "inFlightAmountMinor": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "uncertainHeldAmountMinor": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "pendingBreakpointAmountMinor": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "scannedAmountMinor": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "dispatchedAmountMinor": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "businessRejectedAmountMinor": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "completedAmountMinor": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2",
+          "failedAmountMinor": "[PROVEN] unbounded 3D conservation/CONWIP counter; exact equalities & non-negative bounds verified per-slice by Z3 and z3_pilot/01-conservation-conwip.smt2"
+        }
       },
       "companionDimensions": [
         {
@@ -549,7 +579,35 @@
           "allItemsSettled",
           "hasUncertainItems"
         ],
-        "maxSteps": 6
+        "maxSteps": 6,
+        "auditProjections": true,
+        "crashNoBypassRules": [
+          {
+            "name": "decision-timed-out-never-rearms-timer-on-recovery",
+            "when": "lot.decisionTimedOut",
+            "forbidAfterRecovery": "lot.decisionTimerActive"
+          }
+        ],
+        "projectedFieldsRationale": {
+          "activeHoldsCount": "[PROVEN] unbounded hold counter coupled 1:1 to matrix enum holdKind via AX-LOT-HOLD",
+          "breakpointHoldsCount": "[PROVEN] unbounded breakpoint hold counter coupled 1:1 to matrix enum holdKind via AX-LOT-HOLD",
+          "tokenGen": "[PROVEN] unbounded monotonic token generation >= 1 when Active via AX-LOT-GEN",
+          "historyVisitCount": "[ASSUMPTION] monotonic node visit counter; assumed orthogonal to Terminal closure (verified per-slice in SettleFeedback)",
+          "activeBranchCount": "[ASSUMPTION] unbounded fork/join active branch counter; fork/join convergence verified per-slice in RecordTopologyEdge",
+          "waitingJoinCount": "[ASSUMPTION] unbounded join barrier counter; waitingJoinCount==0 terminal-closure gate checked per-slice in ReleaseHold/UpdateToken/ReleaseBreakpointHold/RecordTopologyEdge, abstracted as free int in discrete liveness",
+          "totalItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "totalAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "completedItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "completedAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "failedItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "failedAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "uncertainItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "uncertainAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "inFlightItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "inFlightAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "pendingBreakpointItems": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3",
+          "pendingBreakpointAmountMinor": "[PROVEN] unbounded 2D conservation counter; terminal-closure gating abstracted into matrix booleans allItemsSettled & hasUncertainItems via AX-LOT-PHASE and verified per-slice by Z3"
+        }
       },
       "companionDimensions": [
         {
@@ -1086,7 +1144,21 @@
           "genSyncPhase",
           "fanoutHookActive"
         ],
-        "maxSteps": 4
+        "maxSteps": 4,
+        "auditProjections": true,
+        "projectedFieldsRationale": {
+          "maxItems": "[ASSUMPTION] configured positive area item cap (>=1); assumed static during liveness transitions",
+          "maxBytes": "[ASSUMPTION] configured positive area byte cap (>=1); assumed static during liveness transitions",
+          "maxBatchItems": "[ASSUMPTION] configured positive max single-batch item cap (>=1); assumed static during liveness transitions",
+          "maxConcurrentBatches": "[ASSUMPTION] configured positive concurrency cap (>=1); assumed static during liveness transitions",
+          "usedItems": "[PROVEN] unbounded area item counter coupled to matrix enum occupancyMode via AX-EM-OCC and verified per-slice by Z3",
+          "usedBytes": "[PROVEN] unbounded area byte counter coupled to matrix enum occupancyMode via AX-EM-OCC and verified per-slice by Z3",
+          "queuedCount": "[PROVEN] unbounded area queued batch counter coupled to occupancyMode via AX-EM-OCC and verified per-slice by Z3",
+          "inFlightCount": "[PROVEN] unbounded area in-flight batch counter coupled to occupancyMode via AX-EM-OCC and verified per-slice by Z3",
+          "heldVerificationCount": "[PROVEN] unbounded verification hold counter coupled to occupancyMode via AX-EM-OCC and verified per-slice by Z3",
+          "authGen": "[PROVEN] unbounded monotonic area authGen counter; verified by z3_pilot/03-fencing.smt2 and per-slice Z3",
+          "pendingHostAcks": "[PROVEN] transient host ack countdown coupled to matrix enum genSyncPhase (Idle iff 0) via AX-EM-SYNC"
+        }
       },
       "commands": {
         "RegisterBatch": {
@@ -1361,7 +1433,22 @@
           "occupancy",
           "inFlightHookActive"
         ],
-        "maxSteps": 4
+        "maxSteps": 4,
+        "auditProjections": true,
+        "projectedFieldsRationale": {
+          "authGen": "[PROVEN] unbounded monotonic fencing generation counter; GEN/TOK channel isolation & startGen immutability proven in z3_pilot/03-fencing.smt2 and per-slice Z3",
+          "taskRunEpoch": "[PROVEN] unbounded monotonic per-task epoch counter; epoch invalidation verified per-slice by Z3",
+          "epochValid": "[PROVEN] boolean epoch freshness predicate; verified per-slice in EquipmentHost slices and z3_pilot/03-fencing.smt2",
+          "transitionEpoch": "[PROVEN] unbounded monotonic async preemption counter; stale hook preemption proven in z3_pilot/05-host-liveness-and-crash.smt2",
+          "passivating": "[PROVEN] transient passivation lock; async passivation race & recovery proven in z3_pilot/05-host-liveness-and-crash.smt2",
+          "passivateEpoch": "[PROVEN] transient passivation epoch counter; proven in z3_pilot/05-host-liveness-and-crash.smt2",
+          "enteredAtMillis": "[PROVEN] unbounded monotonic epoch timestamp; non-decreasing departure ordering verified per-slice by Z3",
+          "heartbeatLost": "[PROVEN] fault indicator decoupled from capacity release; ResolveVerification exit proven in z3_pilot/05-host-liveness-and-crash.smt2",
+          "verificationRequired": "[PROVEN] verification flag paired with Occupied; exit via ResolveVerification proven in z3_pilot/05-host-liveness-and-crash.smt2",
+          "crashedTransitional": "[PROVEN] transient crash recovery marker; proven in z3_pilot/05-host-liveness-and-crash.smt2",
+          "keepAliveAlert": "[ASSUMPTION] alert flag raised on timeout/abort failure; assumed orthogonal to Idle&&Available occupancy liveness goal",
+          "outboxEnqueued": "[ASSUMPTION] decoupled FeedbackOutbox enqueue marker (R-01); assumed never to block host capacity release or liveness goal"
+        }
       },
       "commands": {
         "Abort": {
@@ -1629,7 +1716,28 @@
           "bpWaitTimerActive",
           "bpWaitLevel"
         ],
-        "maxSteps": 4
+        "maxSteps": 4,
+        "auditProjections": true,
+        "crashNoBypassRules": [
+          {
+            "name": "bp-wait-60m-never-arms-timer-on-recovery",
+            "when": "cp.bpWaitLevel == \"Escalated60m\"",
+            "forbidAfterRecovery": "cp.bpWaitTimerActive"
+          },
+          {
+            "name": "active-barrier-must-redrive-driver-on-recovery",
+            "when": "cp.barrierActive",
+            "forbidAfterRecovery": "not cp.barrierDriverActive"
+          }
+        ],
+        "projectedFieldsRationale": {
+          "currentGen": "[PROVEN] unbounded monotonic cluster generation >= 1 via AX-CP-1 and per-slice Z3",
+          "targetGen": "[PROVEN] unbounded target rotation generation coupled to barrierActive via AX-CP-TARGET",
+          "pendingAreasCount": "[PROVEN] unbounded pending barrier area ack counter coupled to barrierActive via AX-CP-TARGET",
+          "excludedAreasCount": "[PROVEN] unbounded excluded area counter coupled to matrix enum exclusionState via AX-CP-EXCL",
+          "maxExcludedAreas": "[ASSUMPTION] configured positive exclusion budget (>=1); assumed static during liveness transitions",
+          "maxIssuedExpiresAtMillis": "[ASSUMPTION] unbounded monotonic issued-token expiry watermark; assumed orthogonal to barrier/breakpoint liveness"
+        }
       },
       "commands": {
         "IssueToken": {
@@ -2140,47 +2248,47 @@
           }
         ],
         "projectedFieldsRationale": {
-          "lastGlobalSeq": "unbounded monotonic journal sequence counter; continuity verified per-slice by Z3",
-          "lastAggregateSeq": "unbounded monotonic per-aggregate sequence counter; continuity verified per-slice by Z3",
-          "violationCount": "unbounded monotonic violation counter; non-negative axiom verified per-slice",
-          "woTotalRegisteredItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woUnscannedItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woScannedItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woBusinessRejectedItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woDispatchedItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woCompletedItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woFailedItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woUncertainItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woInFlightItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woPendingBreakpointItems": "unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woTotalRegisteredAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woUnscannedAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woScannedAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woBusinessRejectedAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woDispatchedAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woCompletedAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woFailedAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woUncertainAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woInFlightAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woPendingBreakpointAmountMinor": "unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
-          "woActiveWipBytes": "unbounded WIP byte counter; I-2 cap checked per-slice in ValidateInvariants",
-          "conwipMaxInFlightItems": "configured positive integer capacity cap; does not gate phase liveness",
-          "conwipMaxInFlightBytes": "configured positive integer byte capacity cap; does not gate phase liveness",
-          "areaAllocatedItems": "unbounded area item counter; exact I-3 equality verified by AX-PROJ-CONSERVATION",
-          "areaQueuedItems": "unbounded area item counter; exact I-3 equality verified by AX-PROJ-CONSERVATION",
-          "areaInFlightItems": "unbounded area item counter; exact I-3 equality verified by AX-PROJ-CONSERVATION",
-          "areaMaxItems": "configured positive integer area item cap; does not gate phase liveness",
-          "areaUsedBytes": "unbounded area byte counter; I-3 cap checked per-slice in ValidateInvariants",
-          "areaMaxBytes": "configured positive integer area byte cap; does not gate phase liveness",
-          "lotTotalItems": "unbounded lot item counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
-          "lotLiveBranchItems": "unbounded lot branch item counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
-          "lotTerminalBranchItems": "unbounded lot branch item counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
-          "lotTotalAmountMinor": "unbounded lot amount counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
-          "lotLiveBranchAmountMinor": "unbounded lot branch amount counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
-          "lotTerminalBranchAmountMinor": "unbounded lot branch amount counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
-          "sideBranchCount": "unbounded monotonic side-branch counter; non-negative axiom verified per-slice",
-          "groupingLoadCount": "unbounded monotonic cross-WO grouping counter; non-negative axiom verified per-slice",
-          "timelineEntryCount": "unbounded monotonic timeline entry counter; non-negative axiom verified per-slice"
+          "lastGlobalSeq": "[PROVEN] unbounded monotonic journal sequence counter; continuity verified per-slice by Z3",
+          "lastAggregateSeq": "[PROVEN] unbounded monotonic per-aggregate sequence counter; continuity verified per-slice by Z3",
+          "violationCount": "[PROVEN] unbounded monotonic violation counter; non-negative axiom verified per-slice",
+          "woTotalRegisteredItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woUnscannedItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woScannedItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woBusinessRejectedItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woDispatchedItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woCompletedItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woFailedItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woUncertainItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woInFlightItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woPendingBreakpointItems": "[PROVEN] unbounded conservation ledger counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woTotalRegisteredAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woUnscannedAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woScannedAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woBusinessRejectedAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woDispatchedAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woCompletedAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woFailedAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woUncertainAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woInFlightAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woPendingBreakpointAmountMinor": "[PROVEN] unbounded conservation amount counter; exact I-1 equality verified by AX-PROJ-CONSERVATION",
+          "woActiveWipBytes": "[PROVEN] unbounded WIP byte counter; I-2 cap checked per-slice in ValidateInvariants",
+          "conwipMaxInFlightItems": "[ASSUMPTION] configured positive integer capacity cap; does not gate phase liveness",
+          "conwipMaxInFlightBytes": "[ASSUMPTION] configured positive integer byte capacity cap; does not gate phase liveness",
+          "areaAllocatedItems": "[PROVEN] unbounded area item counter; exact I-3 equality verified by AX-PROJ-CONSERVATION",
+          "areaQueuedItems": "[PROVEN] unbounded area item counter; exact I-3 equality verified by AX-PROJ-CONSERVATION",
+          "areaInFlightItems": "[PROVEN] unbounded area item counter; exact I-3 equality verified by AX-PROJ-CONSERVATION",
+          "areaMaxItems": "[ASSUMPTION] configured positive integer area item cap; does not gate phase liveness",
+          "areaUsedBytes": "[PROVEN] unbounded area byte counter; I-3 cap checked per-slice in ValidateInvariants",
+          "areaMaxBytes": "[ASSUMPTION] configured positive integer area byte cap; does not gate phase liveness",
+          "lotTotalItems": "[PROVEN] unbounded lot item counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
+          "lotLiveBranchItems": "[PROVEN] unbounded lot branch item counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
+          "lotTerminalBranchItems": "[PROVEN] unbounded lot branch item counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
+          "lotTotalAmountMinor": "[PROVEN] unbounded lot amount counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
+          "lotLiveBranchAmountMinor": "[PROVEN] unbounded lot branch amount counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
+          "lotTerminalBranchAmountMinor": "[PROVEN] unbounded lot branch amount counter; exact I-10 equality verified by AX-PROJ-CONSERVATION",
+          "sideBranchCount": "[PROVEN] unbounded monotonic side-branch counter; non-negative axiom verified per-slice",
+          "groupingLoadCount": "[PROVEN] unbounded monotonic cross-WO grouping counter; non-negative axiom verified per-slice",
+          "timelineEntryCount": "[PROVEN] unbounded monotonic timeline entry counter; non-negative axiom verified per-slice"
         },
         "maxSteps": 4
       },
@@ -2467,12 +2575,12 @@
         ],
         "auditProjections": true,
         "projectedFieldsRationale": {
-          "lastServedSeq": "unbounded monotonic SSE sequence watermark; bounds verified per-slice",
-          "retentionFloorSeq": "unbounded monotonic retention floor; <= lastServedSeq verified by AX-API-BOUNDS",
-          "activeSseClients": "unbounded non-negative client count; coupled to sseClientState via AX-API-STATE",
-          "maxSseClients": "configured positive SSE client limit; >= 1 verified by AX-API-BOUNDS",
-          "maxBodyBytes": "configured positive R-19 body limit; >= 1 verified by AX-API-BOUNDS",
-          "maxWorkers": "configured positive R-19 thread limit; >= 1 verified by AX-API-BOUNDS"
+          "lastServedSeq": "[PROVEN] unbounded monotonic SSE sequence watermark; bounds verified per-slice",
+          "retentionFloorSeq": "[PROVEN] unbounded monotonic retention floor; <= lastServedSeq verified by AX-API-BOUNDS",
+          "activeSseClients": "[PROVEN] unbounded non-negative client count; coupled to sseClientState via AX-API-STATE",
+          "maxSseClients": "[ASSUMPTION] configured positive SSE client limit; >= 1 verified by AX-API-BOUNDS",
+          "maxBodyBytes": "[ASSUMPTION] configured positive R-19 body limit; >= 1 verified by AX-API-BOUNDS",
+          "maxWorkers": "[ASSUMPTION] configured positive R-19 thread limit; >= 1 verified by AX-API-BOUNDS"
         },
         "maxSteps": 3
       },
@@ -2787,19 +2895,19 @@
         ],
         "auditProjections": true,
         "projectedFieldsRationale": {
-          "timelineAxisMode": "UI drawer display axis toggle (EventOrder/WallTime); orthogonal to Live/ReadOnly/Connected goal",
-          "bandwidthEncoding": "UI drawer display bandwidth toggle (Items/AmountMinor); orthogonal to Live/ReadOnly/Connected goal",
-          "conservationRedAlert": "visual alert flag derived from live d != 0; orthogonal to Live/ReadOnly/Connected goal",
-          "conservationDeltaItems": "unbounded signed live conservation delta; verified per-slice in ApplyProjectionPatch",
-          "conservationDeltaAmountMinor": "unbounded signed live conservation amount delta; verified per-slice in ApplyProjectionPatch",
-          "conwipActiveWipItems": "unbounded non-negative CONWIP sum; exact equality verified by AX-UI-BOUNDS",
-          "pendingBreakpointItems": "unbounded non-negative metric; verified by AX-UI-BOUNDS",
-          "inFlightItems": "unbounded non-negative metric; verified by AX-UI-BOUNDS",
-          "uncertainHeldItems": "unbounded non-negative metric; verified by AX-UI-BOUNDS",
-          "totalUnits": "unbounded non-negative DEV total; exact equality verified by AX-UI-BOUNDS",
-          "availableUnits": "unbounded non-negative DEV count; verified by AX-UI-BOUNDS",
-          "busyUnits": "unbounded non-negative DEV count; verified by AX-UI-BOUNDS",
-          "replaySeq": "unbounded non-negative replay cursor; verified by AX-UI-BOUNDS"
+          "timelineAxisMode": "[ASSUMPTION] UI drawer display axis toggle (EventOrder/WallTime); orthogonal to Live/ReadOnly/Connected goal",
+          "bandwidthEncoding": "[ASSUMPTION] UI drawer display bandwidth toggle (Items/AmountMinor); orthogonal to Live/ReadOnly/Connected goal",
+          "conservationRedAlert": "[ASSUMPTION] visual alert flag derived from live d != 0; orthogonal to Live/ReadOnly/Connected goal",
+          "conservationDeltaItems": "[PROVEN] unbounded signed live conservation delta; verified per-slice in ApplyProjectionPatch",
+          "conservationDeltaAmountMinor": "[PROVEN] unbounded signed live conservation amount delta; verified per-slice in ApplyProjectionPatch",
+          "conwipActiveWipItems": "[PROVEN] unbounded non-negative CONWIP sum; exact equality verified by AX-UI-BOUNDS",
+          "pendingBreakpointItems": "[PROVEN] unbounded non-negative metric; verified by AX-UI-BOUNDS",
+          "inFlightItems": "[PROVEN] unbounded non-negative metric; verified by AX-UI-BOUNDS",
+          "uncertainHeldItems": "[PROVEN] unbounded non-negative metric; verified by AX-UI-BOUNDS",
+          "totalUnits": "[PROVEN] unbounded non-negative DEV total; exact equality verified by AX-UI-BOUNDS",
+          "availableUnits": "[PROVEN] unbounded non-negative DEV count; verified by AX-UI-BOUNDS",
+          "busyUnits": "[PROVEN] unbounded non-negative DEV count; verified by AX-UI-BOUNDS",
+          "replaySeq": "[PROVEN] unbounded non-negative replay cursor; verified by AX-UI-BOUNDS"
         },
         "maxSteps": 4
       },
