@@ -13,7 +13,7 @@ where:
 
 axioms:
   [AX-API-STATE]  ALWAYS ((api.serverState == "Stopped" and api.sseClientState == "Disconnected" and api.activeSseClients == 0) or (api.serverState == "Running" and (api.sseClientState == "Disconnected" or api.activeSseClients >= 1)))
-  [AX-API-BOUNDS] ALWAYS (api.lastServedSeq >= 0 and api.retentionFloorSeq >= 0 and api.retentionFloorSeq <= api.lastServedSeq and api.activeSseClients >= 0 and api.maxSseClients >= 1 and api.activeSseClients <= api.maxSseClients and api.maxBodyBytes >= 1 and api.maxWorkers >= 1)
+  [AX-API-BOUNDS] ALWAYS (api.lastServedSeq >= 0 and api.retentionFloorSeq >= 0 and api.retentionFloorSeq <= api.lastServedSeq and api.activeSseClients >= 0 and api.maxSseClients >= 1 and api.activeSseClients <= api.maxSseClients and api.maxBodyBytes >= 1 and api.maxWorkers >= 1 and api.maxPageLimit >= 1)
 
 rules:
   [API_LIFE_START_BAD_WORKERS]   IF isStopped and opStart and reqMaxWorkers <= 0
@@ -28,13 +28,17 @@ rules:
                                  WHEN ManageLifecycle
                                  THEN SHALL reject request with API_INVALID_MAX_SSE_CLIENTS
 
+  [API_LIFE_START_BAD_PAGE_LIMIT] IF isStopped and opStart and reqMaxWorkers > 0 and reqMaxBodyBytes > 0 and reqMaxSseClients > 0 and reqMaxPageLimit <= 0
+                                 WHEN ManageLifecycle
+                                 THEN SHALL reject request with API_INVALID_MAX_PAGE_LIMIT
+
   [API_LIFE_START_IDEMPOTENT]    WHILE isRunning and opStart
                                  WHEN ManageLifecycle
                                  SHALL succeed-empty
                                  post:
                                    api.serverState' = "Running"
 
-  [API_LIFE_STARTED]             WHILE isStopped and opStart and reqMaxWorkers > 0 and reqMaxBodyBytes > 0 and reqMaxSseClients > 0
+  [API_LIFE_STARTED]             WHILE isStopped and opStart and reqMaxWorkers > 0 and reqMaxBodyBytes > 0 and reqMaxSseClients > 0 and reqMaxPageLimit > 0
                                  WHEN ManageLifecycle
                                  SHALL transition serverState -> Running
                                  post:
@@ -42,6 +46,7 @@ rules:
                                    api.maxWorkers' = reqMaxWorkers
                                    api.maxBodyBytes' = reqMaxBodyBytes
                                    api.maxSseClients' = reqMaxSseClients
+                                   api.maxPageLimit' = reqMaxPageLimit
                                    api.sseClientState' = "Disconnected"
                                    api.activeSseClients' = 0
 

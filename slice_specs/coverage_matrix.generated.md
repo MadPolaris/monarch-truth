@@ -12,7 +12,7 @@
 | `EquipmentManager` | `es-aggregate` | 32 | 8 | 24 | 11 (9+2) | 352 | 264 | 0 | 0 | 0 | 8 | 7 | 4 | PASS |
 | `Lot` | `es-aggregate` | 3072 | 2878 | 194 | 17 (15+2) | 52224 | 3298 | 0 | 0 | 0 | 36 | 15 | 3 | PASS |
 | `MonitorUi` | `ui` | 480 | 420 | 60 | 6 (4+2) | 2880 | 360 | 0 | 0 | 0 | 16 | 10 | 3 | PASS |
-| `ReadSideApi` | `readside` | 24 | 9 | 15 | 6 (4+2) | 144 | 90 | 0 | 0 | 0 | 6 | 3 | 3 | PASS |
+| `ReadSideApi` | `readside` | 24 | 9 | 15 | 6 (4+2) | 144 | 90 | 0 | 0 | 0 | 6 | 3 | 4 | PASS |
 | `ReadSideProjection` | `readside` | 96 | 48 | 48 | 7 (5+2) | 672 | 336 | 0 | 0 | 0 | 18 | 37 | 4 | PASS |
 | `WorkOrder` | `es-aggregate` | 40 | 28 | 12 | 9 (7+2) | 360 | 108 | 0 | 0 | 0 | 2 | 20 | 7 | PASS |
 
@@ -37,6 +37,7 @@
 | `ReadSideApi` | `maxSseClients` | `int` | `ASSUMPTION` | configured positive SSE client limit; >= 1 verified by AX-API-BOUNDS |
 | `ReadSideApi` | `maxBodyBytes` | `int` | `ASSUMPTION` | configured positive R-19 body limit; >= 1 verified by AX-API-BOUNDS |
 | `ReadSideApi` | `maxWorkers` | `int` | `ASSUMPTION` | configured positive R-19 thread limit; >= 1 verified by AX-API-BOUNDS |
+| `ReadSideApi` | `maxPageLimit` | `int` | `ASSUMPTION` | configured positive pagination upper bound (api.limits.maxPageLimit); >= 1 verified by AX-API-BOUNDS |
 | `ReadSideProjection` | `conwipMaxInFlightItems` | `int` | `ASSUMPTION` | configured positive integer capacity cap; does not gate phase liveness |
 | `ReadSideProjection` | `conwipMaxInFlightBytes` | `int` | `ASSUMPTION` | configured positive integer byte capacity cap; does not gate phase liveness |
 | `ReadSideProjection` | `areaMaxItems` | `int` | `ASSUMPTION` | configured positive integer area item cap; does not gate phase liveness |
@@ -264,6 +265,7 @@
 | `maxSseClients` | `int` | `transient` | `int (Z3 symbolic unbounded)` | PROJECTED + CRASH | `ASSUMPTION` | configured positive SSE client limit; >= 1 verified by AX-API-BOUNDS |
 | `maxBodyBytes` | `int` | `transient` | `int (Z3 symbolic unbounded)` | PROJECTED + CRASH | `ASSUMPTION` | configured positive R-19 body limit; >= 1 verified by AX-API-BOUNDS |
 | `maxWorkers` | `int` | `transient` | `int (Z3 symbolic unbounded)` | PROJECTED + CRASH | `ASSUMPTION` | configured positive R-19 thread limit; >= 1 verified by AX-API-BOUNDS |
+| `maxPageLimit` | `int` | `transient` | `int (Z3 symbolic unbounded)` | PROJECTED + CRASH | `ASSUMPTION` | configured positive pagination upper bound (api.limits.maxPageLimit); >= 1 verified by AX-API-BOUNDS |
 
 | Action Slice | Referenced Discrete Fields | Outcome Distribution Across Valid States | Gaps |
 | :--- | :--- | :--- | ---: |

@@ -1,5 +1,5 @@
 # @req: REQ-1.2, REQ-5.1, REQ-5.4
-# ReadSideApi.HandleReadQuery — 10 read-only REST endpoints (zero write routes 405), MonitorReadOnly token isolation, R-19 maxBodyBytes 413, mandatory timeline filter, pagination on collection/timeline/LotBranches, entity identity & absence fail-closed checks.
+# ReadSideApi.HandleReadQuery — 10 read-only REST endpoints (zero write routes 405), MonitorReadOnly token isolation, R-19 maxBodyBytes 413, mandatory timeline filter, parameterized [1, api.maxPageLimit] pagination on Snapshot/Violations/Timeline/WorkOrderById/AreaById/LotBranches (Health/ControlPlane/LotById unpaginated), and entity identity & absence fail-closed checks.
 slice ReadSideApi.HandleReadQuery
 
 where:
@@ -15,12 +15,15 @@ where:
   isLotById           = routeKind == "LotById"                                                                                          as "GET /monitor/lots/{id} (unpaginated single-entity route)"
   isPaginatedEntity   = routeKind == "WorkOrderById" or routeKind == "AreaById" or routeKind == "LotBranches"                           as "parameterized paginated entity route (WorkOrderById/AreaById/LotBranches)"
   isEntityRoute       = isLotById or isPaginatedEntity                                                                                  as "parameterized entity lookup route"
-  isGlobalRoute       = routeKind == "Health" or routeKind == "Snapshot" or routeKind == "ControlPlane" or routeKind == "Violations"    as "collection/health read route"
-  pageValid           = pageLimit > 0                                                                                                   as "positive pagination limit"
+  isUnpaginatedGlobal = routeKind == "Health" or routeKind == "ControlPlane"                                                            as "unpaginated status/control-plane read route (Health/ControlPlane)"
+  isPaginatedGlobal   = routeKind == "Snapshot" or routeKind == "Violations"                                                            as "paginated global collection read route (Snapshot/Violations)"
+  pageNonPos          = pageLimit <= 0                                                                                                  as "non-positive pagination limit"
+  pageTooLarge        = pageLimit > api.maxPageLimit                                                                                    as "pagination limit exceeds parameterized api.maxPageLimit"
+  pageValid           = pageLimit > 0 and pageLimit <= api.maxPageLimit                                                                 as "pagination limit within [1, api.maxPageLimit]"
 
 axioms:
   [AX-API-STATE]  ALWAYS ((api.serverState == "Stopped" and api.sseClientState == "Disconnected" and api.activeSseClients == 0) or (api.serverState == "Running" and (api.sseClientState == "Disconnected" or api.activeSseClients >= 1)))
-  [AX-API-BOUNDS] ALWAYS (api.lastServedSeq >= 0 and api.retentionFloorSeq >= 0 and api.retentionFloorSeq <= api.lastServedSeq and api.activeSseClients >= 0 and api.maxSseClients >= 1 and api.activeSseClients <= api.maxSseClients and api.maxBodyBytes >= 1 and api.maxWorkers >= 1)
+  [AX-API-BOUNDS] ALWAYS (api.lastServedSeq >= 0 and api.retentionFloorSeq >= 0 and api.retentionFloorSeq <= api.lastServedSeq and api.activeSseClients >= 0 and api.maxSseClients >= 1 and api.activeSseClients <= api.maxSseClients and api.maxBodyBytes >= 1 and api.maxWorkers >= 1 and api.maxPageLimit >= 1)
 
 rules:
   [API_QRY_SERVER_STOPPED]       IF isStopped
@@ -63,42 +66,61 @@ rules:
                                  WHEN HandleReadQuery
                                  THEN SHALL reject request with HTTP_ENTITY_NOT_FOUND_404
 
-  [API_QRY_PAGED_ENTITY_BAD_PAGE] IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedEntity and identityMatches and targetEntryExists and not pageValid
-                                 WHEN HandleReadQuery
-                                 THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
+  [API_QRY_PAGED_ENTITY_BAD_PAGE]      IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedEntity and identityMatches and targetEntryExists and pageNonPos
+                                       WHEN HandleReadQuery
+                                       THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
 
-  [API_QRY_GLOBAL_BAD_PAGE]      IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isGlobalRoute and not pageValid
-                                 WHEN HandleReadQuery
-                                 THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
+  [API_QRY_PAGED_ENTITY_PAGE_EXCEEDED] IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedEntity and identityMatches and targetEntryExists and pageTooLarge
+                                       WHEN HandleReadQuery
+                                       THEN SHALL reject request with HTTP_PAGE_LIMIT_EXCEEDED_400
 
-  [API_QRY_TIMELINE_BAD_PAGE]    IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isTimeline and timelineFilterPresent and not pageValid
-                                 WHEN HandleReadQuery
-                                 THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
+  [API_QRY_PAGED_GLOBAL_BAD_PAGE]      IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedGlobal and pageNonPos
+                                       WHEN HandleReadQuery
+                                       THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
 
-  [API_QRY_GLOBAL_OK]            WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isGlobalRoute and pageValid
-                                 WHEN HandleReadQuery
-                                 SHALL succeed-empty
-                                 post:
-                                   api.serverState' = "Running"
-                                   api.projectionState' = api.projectionState
+  [API_QRY_PAGED_GLOBAL_PAGE_EXCEEDED] IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedGlobal and pageTooLarge
+                                       WHEN HandleReadQuery
+                                       THEN SHALL reject request with HTTP_PAGE_LIMIT_EXCEEDED_400
 
-  [API_QRY_TIMELINE_OK]          WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isTimeline and timelineFilterPresent and pageValid
-                                 WHEN HandleReadQuery
-                                 SHALL succeed-empty
-                                 post:
-                                   api.serverState' = "Running"
-                                   api.projectionState' = api.projectionState
+  [API_QRY_TIMELINE_BAD_PAGE]          IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isTimeline and timelineFilterPresent and pageNonPos
+                                       WHEN HandleReadQuery
+                                       THEN SHALL reject request with HTTP_INVALID_PAGINATION_400
 
-  [API_QRY_LOT_OK]               WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isLotById and identityMatches and targetEntryExists
-                                 WHEN HandleReadQuery
-                                 SHALL succeed-empty
-                                 post:
-                                   api.serverState' = "Running"
-                                   api.projectionState' = api.projectionState
+  [API_QRY_TIMELINE_PAGE_EXCEEDED]     IF isRunning and isGet and bodyOk and tokenValid and isReadToken and isTimeline and timelineFilterPresent and pageTooLarge
+                                       WHEN HandleReadQuery
+                                       THEN SHALL reject request with HTTP_PAGE_LIMIT_EXCEEDED_400
 
-  [API_QRY_PAGED_ENTITY_OK]      WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedEntity and identityMatches and targetEntryExists and pageValid
-                                 WHEN HandleReadQuery
-                                 SHALL succeed-empty
-                                 post:
-                                   api.serverState' = "Running"
-                                   api.projectionState' = api.projectionState
+  [API_QRY_UNPAGED_GLOBAL_OK]          WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isUnpaginatedGlobal
+                                       WHEN HandleReadQuery
+                                       SHALL succeed-empty
+                                       post:
+                                         api.serverState' = "Running"
+                                         api.projectionState' = api.projectionState
+
+  [API_QRY_PAGED_GLOBAL_OK]            WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedGlobal and pageValid
+                                       WHEN HandleReadQuery
+                                       SHALL succeed-empty
+                                       post:
+                                         api.serverState' = "Running"
+                                         api.projectionState' = api.projectionState
+
+  [API_QRY_TIMELINE_OK]                WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isTimeline and timelineFilterPresent and pageValid
+                                       WHEN HandleReadQuery
+                                       SHALL succeed-empty
+                                       post:
+                                         api.serverState' = "Running"
+                                         api.projectionState' = api.projectionState
+
+  [API_QRY_LOT_OK]                     WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isLotById and identityMatches and targetEntryExists
+                                       WHEN HandleReadQuery
+                                       SHALL succeed-empty
+                                       post:
+                                         api.serverState' = "Running"
+                                         api.projectionState' = api.projectionState
+
+  [API_QRY_PAGED_ENTITY_OK]            WHILE isRunning and isGet and bodyOk and tokenValid and isReadToken and isPaginatedEntity and identityMatches and targetEntryExists and pageValid
+                                       WHEN HandleReadQuery
+                                       SHALL succeed-empty
+                                       post:
+                                         api.serverState' = "Running"
+                                         api.projectionState' = api.projectionState

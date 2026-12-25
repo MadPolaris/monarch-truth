@@ -2564,6 +2564,12 @@
           "min": 1,
           "persistence": "transient",
           "resetValue": 1
+        },
+        "maxPageLimit": {
+          "kind": "int",
+          "min": 1,
+          "persistence": "transient",
+          "resetValue": 1
         }
       },
       "liveness": {
@@ -2580,7 +2586,8 @@
           "activeSseClients": "[PROVEN] unbounded non-negative client count; coupled to sseClientState via AX-API-STATE",
           "maxSseClients": "[ASSUMPTION] configured positive SSE client limit; >= 1 verified by AX-API-BOUNDS",
           "maxBodyBytes": "[ASSUMPTION] configured positive R-19 body limit; >= 1 verified by AX-API-BOUNDS",
-          "maxWorkers": "[ASSUMPTION] configured positive R-19 thread limit; >= 1 verified by AX-API-BOUNDS"
+          "maxWorkers": "[ASSUMPTION] configured positive R-19 thread limit; >= 1 verified by AX-API-BOUNDS",
+          "maxPageLimit": "[ASSUMPTION] configured positive pagination upper bound (api.limits.maxPageLimit); >= 1 verified by AX-API-BOUNDS"
         },
         "maxSteps": 3
       },
@@ -2604,6 +2611,9 @@
               "kind": "int"
             },
             "reqMaxSseClients": {
+              "kind": "int"
+            },
+            "reqMaxPageLimit": {
               "kind": "int"
             }
           },

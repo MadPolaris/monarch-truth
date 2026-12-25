@@ -69,7 +69,7 @@ rules:
                                  WHEN FoldReadTables
                                  THEN SHALL reject request with PROJECTION_GROUPING_LOT_ID_MUTATION
 
-  [PROJ_FOLD_WORK_ORDER_VIEW]    WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isWoTable
+  [PROJ_FOLD_WORK_ORDER_VIEW]    WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isWoTable and countsTowardConservation
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:
@@ -85,7 +85,24 @@ rules:
                                    proj.woActiveWipBytes' = proj.woActiveWipBytes + deltaBytes
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
 
-  [PROJ_FOLD_LOT_VIEW]           WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isLotTable and not zeroItemProcessBatch
+  [PROJ_FOLD_WORK_ORDER_SIDE_BRANCH] WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isWoTable and not countsTowardConservation
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.sideBranchCount' = proj.sideBranchCount + 1
+                                   proj.woTotalRegisteredItems' = proj.woTotalRegisteredItems
+                                   proj.woScannedItems' = proj.woScannedItems
+                                   proj.woDispatchedItems' = proj.woDispatchedItems
+                                   proj.woInFlightItems' = proj.woInFlightItems
+                                   proj.woTotalRegisteredAmountMinor' = proj.woTotalRegisteredAmountMinor
+                                   proj.woScannedAmountMinor' = proj.woScannedAmountMinor
+                                   proj.woDispatchedAmountMinor' = proj.woDispatchedAmountMinor
+                                   proj.woInFlightAmountMinor' = proj.woInFlightAmountMinor
+                                   proj.woActiveWipBytes' = proj.woActiveWipBytes
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+
+  [PROJ_FOLD_LOT_VIEW]           WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isLotTable and not zeroItemProcessBatch and countsTowardConservation
                                  WHEN FoldReadTables
                                  SHALL succeed-empty
                                  post:
@@ -94,6 +111,18 @@ rules:
                                    proj.lotLiveBranchItems' = proj.lotLiveBranchItems + deltaItems
                                    proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor + deltaAmountMinor
                                    proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor + deltaAmountMinor
+                                   proj.timelineEntryCount' = proj.timelineEntryCount + 1
+
+  [PROJ_FOLD_LOT_SIDE_BRANCH]    WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isLotTable and not zeroItemProcessBatch and not countsTowardConservation
+                                 WHEN FoldReadTables
+                                 SHALL succeed-empty
+                                 post:
+                                   proj.projectionPhase' = "Running"
+                                   proj.sideBranchCount' = proj.sideBranchCount + 1
+                                   proj.lotTotalItems' = proj.lotTotalItems
+                                   proj.lotLiveBranchItems' = proj.lotLiveBranchItems
+                                   proj.lotTotalAmountMinor' = proj.lotTotalAmountMinor
+                                   proj.lotLiveBranchAmountMinor' = proj.lotLiveBranchAmountMinor
                                    proj.timelineEntryCount' = proj.timelineEntryCount + 1
 
   [PROJ_FOLD_CONTROL_PLANE_VIEW] WHILE isRunning and idOk and entryOk and flagOk and itemsNonNeg and amountNonNeg and bytesNonNeg and isCpTable

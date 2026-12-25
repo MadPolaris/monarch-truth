@@ -3005,7 +3005,7 @@
         "crashViolationCount": 0,
         "lastBlockerStates": 6,
         "provenProjections": 3,
-        "assumptions": 3,
+        "assumptions": 4,
         "undeclaredProjections": 0
       },
       "pruningAxioms": [
@@ -3135,6 +3135,19 @@
           "crashDimension": true,
           "rationaleKind": "assumption",
           "rationale": "configured positive R-19 thread limit; >= 1 verified by AX-API-BOUNDS"
+        },
+        {
+          "field": "maxPageLimit",
+          "kind": "int",
+          "persistence": "transient",
+          "resetValue": 1,
+          "partition": [
+            "int (Z3 symbolic unbounded)"
+          ],
+          "inMatrix": false,
+          "crashDimension": true,
+          "rationaleKind": "assumption",
+          "rationale": "configured positive pagination upper bound (api.limits.maxPageLimit); >= 1 verified by AX-API-BOUNDS"
         }
       ],
       "sliceSummary": [
