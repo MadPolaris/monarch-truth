@@ -85,14 +85,14 @@
 | `ControlPlane.RecordExcludedAreaRejoined` | `barrierPhase`, `exclusionState`, `barrierDriverActive`, `barrierActive` | ACCEPT_OR_REJECT:6, REJECT:78 | 0 |
 | `ControlPlane.RemoveBreakpointPolicy` | `barrierPhase`, `exclusionState`, `barrierDriverActive`, `barrierActive` | ACCEPT_OR_REJECT:84 | 0 |
 | `ControlPlane.SupersedeRotation` | `barrierPhase`, `exclusionState`, `barrierDriverActive`, `barrierActive` | ACCEPT_OR_REJECT:72, REJECT:12 | 0 |
-| `ControlPlane.TrackBreakpointWait` | `bpWaitTracked`, `bpWaitTimerActive`, `bpWaitLevel` | ACCEPT_OR_REJECT:84 | 0 |
+| `ControlPlane.TrackBreakpointWait` | `barrierPhase`, `barrierDriverActive`, `barrierActive`, `bpWaitTracked`, `bpWaitTimerActive`, `bpWaitLevel` | ACCEPT_OR_REJECT:48, PRUNED_SLICE_AXIOM(AX-CP-BARRIER-SYNC,AX-CP-DRIVER,AX-CP-BP-TIMER):18, REJECT:18 | 0 |
 | `ControlPlane.UnlockBarrierWithExclusions` | `barrierPhase`, `exclusionState`, `barrierDriverActive`, `barrierActive` | ACCEPT_OR_REJECT:48, REJECT:36 | 0 |
 | `ControlPlane.UpsertBreakpointPolicy` | `barrierPhase`, `exclusionState`, `barrierDriverActive`, `barrierActive` | ACCEPT_OR_REJECT:84 | 0 |
 
 ### Aggregate: `EquipmentHost` (`PASS`)
 
 - **Goal**: `host.execState == "Idle" and host.occupancy == "Available"`
-- **Z3 Pruning Proof Axioms**: `[AX-EH-ABORT-1]`, `[AX-EH-ABORT-2]`, `[AX-EH-CABORT-1]`, `[AX-EH-CABORT-2]`, `[AX-EH-DEP-1]`, `[AX-EH-GEN-1]`, `[AX-EH-PASS-1]`, `[AX-EH-PC-1]`, `[AX-EH-PREP-1]`, `[AX-EH-VR-1]`
+- **Z3 Pruning Proof Axioms**: `[AX-EH-ABORT-1]`, `[AX-EH-ABORT-2]`, `[AX-EH-CABORT-1]`, `[AX-EH-CABORT-2]`, `[AX-EH-DEP-1]`, `[AX-EH-GEN-1]`, `[AX-EH-PASS-1]`, `[AX-EH-PC-1]`, `[AX-EH-PREP-1]`, `[AX-EH-VR-1]`, `[AX-EH-VR-2]`
 
 | Field | Type | Persistence | Partition / Domain | Matrix / Crash | Classification | Rationale |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -121,7 +121,7 @@
 | `EquipmentHost.ReportMaterialDeparted` | `execState`, `occupancy` | ACCEPT_OR_REJECT:14 | 0 |
 | `EquipmentHost.ReportPostConditioningCompleted` | `execState`, `occupancy` | ACCEPT_OR_REJECT:14 | 0 |
 | `EquipmentHost.RequestPassivate` | `execState`, `occupancy` | ACCEPT_OR_REJECT:1, REJECT:13 | 0 |
-| `EquipmentHost.ResolveVerification` | `execState`, `occupancy` | ACCEPT_OR_REJECT:11, REJECT:3 | 0 |
+| `EquipmentHost.ResolveVerification` | `execState`, `occupancy`, `inFlightHookActive` | ACCEPT_OR_REJECT:11, REJECT:3 | 0 |
 
 ### Aggregate: `EquipmentManager` (`PASS`)
 

@@ -384,12 +384,17 @@
         {
           "action": "ControlPlane.TrackBreakpointWait",
           "referencedFields": [
+            "barrierPhase",
+            "barrierDriverActive",
+            "barrierActive",
             "bpWaitTracked",
             "bpWaitTimerActive",
             "bpWaitLevel"
           ],
           "distribution": {
-            "ACCEPT_OR_REJECT": 84
+            "ACCEPT_OR_REJECT": 48,
+            "REJECT": 18,
+            "PRUNED_SLICE_AXIOM(AX-CP-BARRIER-SYNC,AX-CP-DRIVER,AX-CP-BP-TIMER)": 18
           },
           "gaps": 0
         },
@@ -630,7 +635,8 @@
         "AX-EH-PASS-1",
         "AX-EH-PC-1",
         "AX-EH-PREP-1",
-        "AX-EH-VR-1"
+        "AX-EH-VR-1",
+        "AX-EH-VR-2"
       ],
       "columns": [
         {
@@ -933,7 +939,8 @@
           "action": "EquipmentHost.ResolveVerification",
           "referencedFields": [
             "execState",
-            "occupancy"
+            "occupancy",
+            "inFlightHookActive"
           ],
           "distribution": {
             "REJECT": 3,
@@ -1188,7 +1195,7 @@
           "field": "genSyncPhase",
           "kind": "enum",
           "persistence": "transient",
-          "resetValue": "Idle",
+          "resetValue": null,
           "partition": [
             "Idle",
             "FanoutInProgress"
@@ -1334,29 +1341,29 @@
       "projectionViolations": [],
       "crashOutcomes": {
         "admissionMode=Open,occupancyMode=Empty,genSyncPhase=Idle,fanoutHookActive=false": "RECOVERABLE(dist=0,via=GOAL)",
-        "admissionMode=Open,occupancyMode=Empty,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=0,via=GOAL)",
-        "admissionMode=ExcludedAwaitingSync,occupancyMode=Empty,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=0,via=GOAL)",
-        "admissionMode=Open,occupancyMode=Empty,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=0,via=GOAL)",
+        "admissionMode=Open,occupancyMode=Empty,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=1,via=EM_REC_NO_HOSTS_DONE)",
+        "admissionMode=ExcludedAwaitingSync,occupancyMode=Empty,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=1,via=EM_REC_NO_HOSTS_DONE)",
+        "admissionMode=Open,occupancyMode=Empty,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_REC_NO_HOSTS_DONE)",
         "admissionMode=ExcludedAwaitingSync,occupancyMode=Empty,genSyncPhase=Idle,fanoutHookActive=false": "RECOVERABLE(dist=0,via=GOAL)",
-        "admissionMode=ExcludedAwaitingSync,occupancyMode=Empty,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=0,via=GOAL)",
+        "admissionMode=ExcludedAwaitingSync,occupancyMode=Empty,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_REC_NO_HOSTS_DONE)",
         "admissionMode=Open,occupancyMode=InFlightActive,genSyncPhase=Idle,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
         "admissionMode=Open,occupancyMode=QueuedOnly,genSyncPhase=Idle,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
         "admissionMode=Open,occupancyMode=HeldForVerification,genSyncPhase=Idle,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=Open,occupancyMode=InFlightActive,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=Open,occupancyMode=QueuedOnly,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=Open,occupancyMode=HeldForVerification,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=ExcludedAwaitingSync,occupancyMode=InFlightActive,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=ExcludedAwaitingSync,occupancyMode=HeldForVerification,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=ExcludedAwaitingSync,occupancyMode=QueuedOnly,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
+        "admissionMode=Open,occupancyMode=InFlightActive,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=Open,occupancyMode=QueuedOnly,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=Open,occupancyMode=HeldForVerification,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=ExcludedAwaitingSync,occupancyMode=InFlightActive,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=ExcludedAwaitingSync,occupancyMode=HeldForVerification,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=ExcludedAwaitingSync,occupancyMode=QueuedOnly,genSyncPhase=FanoutInProgress,fanoutHookActive=true": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
         "admissionMode=ExcludedAwaitingSync,occupancyMode=InFlightActive,genSyncPhase=Idle,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
         "admissionMode=ExcludedAwaitingSync,occupancyMode=HeldForVerification,genSyncPhase=Idle,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
         "admissionMode=ExcludedAwaitingSync,occupancyMode=QueuedOnly,genSyncPhase=Idle,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=Open,occupancyMode=QueuedOnly,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=Open,occupancyMode=HeldForVerification,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=Open,occupancyMode=InFlightActive,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=ExcludedAwaitingSync,occupancyMode=HeldForVerification,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=ExcludedAwaitingSync,occupancyMode=QueuedOnly,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)",
-        "admissionMode=ExcludedAwaitingSync,occupancyMode=InFlightActive,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=1,via=EM_PREPFAIL_REL_TO_EMPTY)"
+        "admissionMode=Open,occupancyMode=QueuedOnly,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=Open,occupancyMode=HeldForVerification,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=Open,occupancyMode=InFlightActive,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=ExcludedAwaitingSync,occupancyMode=HeldForVerification,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=ExcludedAwaitingSync,occupancyMode=QueuedOnly,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)",
+        "admissionMode=ExcludedAwaitingSync,occupancyMode=InFlightActive,genSyncPhase=FanoutInProgress,fanoutHookActive=false": "RECOVERABLE(dist=2,via=AREA_ADMITTED_ACTIVE)"
       },
       "terminalOutcomes": {
         "admissionMode=Open,occupancyMode=Empty,genSyncPhase=Idle,fanoutHookActive=false": "GOAL(dist=0)",
